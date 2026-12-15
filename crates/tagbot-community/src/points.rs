@@ -318,9 +318,6 @@ async fn on_message(ctx: &Context) -> Result {
         a.streak,
         a.reward + a.bonus
     );
-    if let Some(m) = ctx.message_id() {
-        let _ = ctx.bot.rest().react(ctx.channel_id(), m, "🔥", None).await;
-    }
     if let Some(text) = a.announcement(u, &coin(&ctx.bot, g).text)
         && ctx.send(text).await.is_err()
     {

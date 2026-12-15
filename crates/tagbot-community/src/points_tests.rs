@@ -91,9 +91,7 @@ async fn test_daily_goal_builds_a_streak_and_pays() -> anyhow::Result<()> {
     }
     assert_eq!(f.s.store.tegc(G, U)?.streak, 0);
     f.say("el décimo").await;
-    let calls = f.rest.take();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].path.contains("/reactions/%F0%9F%94%A5/@me"));
+    assert!(f.rest.take().is_empty());
     let p = f.s.store.tegc(G, U)?;
     assert_eq!((p.streak, p.balance), (1, 35));
     assert_eq!(p.last_day, Some(today().to_string()));
@@ -191,9 +189,9 @@ async fn test_a_freeze_saves_a_missed_day() -> anyhow::Result<()> {
     let p = f.s.store.tegc(G, U)?;
     assert_eq!((p.streak, p.freezes), (7, 0));
     let calls = f.rest.take();
-    let text = calls[1].data()["content"].as_str().unwrap();
+    let text = calls[0].data()["content"].as_str().unwrap();
     assert!(text.contains("protector") && text.contains("7 días"));
-    assert_eq!(calls[1].data()["allowed_mentions"]["parse"], json!([]));
+    assert_eq!(calls[0].data()["allowed_mentions"]["parse"], json!([]));
     Ok(())
 }
 #[test]
