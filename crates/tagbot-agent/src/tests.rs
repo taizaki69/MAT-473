@@ -138,7 +138,7 @@ async fn failed_agent_run_crossing_midnight_refunds_the_original_day() -> anyhow
     let agent = bot.state::<Arc<Agent>>()?;
     app.store
         .set_clock(|| "2026-10-01T23:59:59Z".parse().unwrap());
-    let (reservation, _) = agent.reserve((200, 42), false)?;
+    let (reservation, _) = agent.reserve((200, 42))?;
     app.store
         .set_clock(|| "2026-10-02T00:00:01Z".parse().unwrap());
     drop(reservation);

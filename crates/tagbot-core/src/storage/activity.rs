@@ -500,6 +500,35 @@ impl<C: Access> Store<C> {
         Ok(())
     }
 
+    pub fn agent_week_runs(
+        &self,
+        day: chrono::NaiveDate,
+        guild_id: u64,
+        user_id: u64,
+    ) -> StoreResult<i64> {
+        use chrono::Datelike;
+        let monday = day
+            .checked_sub_days(chrono::Days::new(
+                day.weekday().num_days_from_monday().into(),
+            ))
+            .ok_or(StoreError::Date)?;
+        Ok(self
+            .connection()?
+            .prepare_cached(
+                "SELECT COALESCE(SUM(runs),0) FROM agent_usage
+             WHERE guild_id=? AND user_id=? AND day BETWEEN ? AND ?",
+            )?
+            .query_row(
+                params![
+                    guild_id.to_string(),
+                    user_id.to_string(),
+                    monday.to_string(),
+                    day.to_string()
+                ],
+                first,
+            )?)
+    }
+
     pub fn agent_today(&self, guild_id: u64, user_id: u64) -> StoreResult<AgentToday> {
         self.agent_usage_on(self.utc_day(), guild_id, user_id)
     }

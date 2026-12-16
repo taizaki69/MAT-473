@@ -421,3 +421,19 @@ fn agent_refund_on_reserved_day_preserves_next_day_usage() -> Result {
     assert_eq!((today.runs, today.cost), (1, 0.25));
     Ok(())
 }
+
+#[test]
+fn agent_week_starts_monday_and_counts_only_the_requested_member() -> Result {
+    let db = Store::memory()?;
+    let monday = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    db.agent_record_on(monday.pred_opt().unwrap(), 1, 42, 4, 0.)?;
+    db.agent_record_on(monday, 1, 42, 1, 0.)?;
+    db.agent_record_on(monday, 2, 42, 3, 0.)?;
+    db.agent_record_on(monday, 1, 43, 3, 0.)?;
+    let sunday = monday + chrono::Days::new(6);
+    db.agent_record_on(sunday, 1, 42, 1, 0.)?;
+    assert_eq!(db.agent_week_runs(monday, 1, 42)?, 1);
+    assert_eq!(db.agent_week_runs(sunday, 1, 42)?, 2);
+    assert_eq!(db.agent_week_runs(sunday.succ_opt().unwrap(), 1, 42)?, 0);
+    Ok(())
+}

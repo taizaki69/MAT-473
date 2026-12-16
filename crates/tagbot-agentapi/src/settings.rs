@@ -17,6 +17,7 @@ pub struct AgentSettings {
     pub model: String,
     pub effort: String,
     pub daily_limit: u64,
+    pub weekly_limit: i64,
     pub daily_budget: f64,
     pub session_budget: f64,
     pub idle_hours: f64,
@@ -45,7 +46,8 @@ impl Default for AgentSettings {
             enabled: true,
             model: "claude-opus-5-5".into(),
             effort: "medium".into(),
-            daily_limit: 10,
+            daily_limit: 1,
+            weekly_limit: 5,
             daily_budget: 0.,
             session_budget: 2.,
             idle_hours: 12.,
@@ -123,6 +125,14 @@ pub fn agent_settings(
             "AGENT_NETWORK debe ser unrestricted (internet abierto) o limited.",
         ));
     }
+    // Validar los .env antiguos sin que su límite anterior anule el cupo fijo.
+    env.whole_number(
+        "AGENT_DAILY_LIMIT",
+        base.daily_limit,
+        0,
+        10000,
+        "AGENT_DAILY_LIMIT debe ser un número entre 0 (sin límite) y 10000.",
+    )?;
     Ok(AgentSettings {
         provider,
         effort,
@@ -134,13 +144,6 @@ pub fn agent_settings(
         openai_base_url: env.text("OPENAI_BASE_URL", &base.openai_base_url),
         enabled: env.switch("AGENT", base.enabled),
         model: env.text("AGENT_MODEL", default_model),
-        daily_limit: env.whole_number(
-            "AGENT_DAILY_LIMIT",
-            base.daily_limit,
-            0,
-            10000,
-            "AGENT_DAILY_LIMIT debe ser un número entre 0 (sin límite) y 10000.",
-        )?,
         daily_budget: env.decimal(
             "AGENT_DAILY_BUDGET",
             base.daily_budget,

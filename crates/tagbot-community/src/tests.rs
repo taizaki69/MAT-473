@@ -470,7 +470,7 @@ async fn test_usage_is_in_one_place() -> anyhow::Result<()> {
             && text.contains("1 de 200 mensajes")
             && text.contains("**Imágenes**: 3 de 100")
     );
-    assert!(text.contains("2 de 10 tareas") && !text.contains('$'));
+    assert!(text.contains("2 de 10 tareas · esta semana 2 de 5") && !text.contains('$'));
     f.permissions(true).await;
     let e = f.command(",uso").await;
     let text = e["description"].as_str().unwrap();

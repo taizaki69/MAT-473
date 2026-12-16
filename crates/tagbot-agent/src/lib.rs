@@ -219,36 +219,41 @@ impl Agent {
         Ok(((g, u), manager))
     }
 
-    fn reserve(
-        self: &Arc<Self>,
-        key @ (g, u): Key,
-        manager: bool,
-    ) -> Result<(Reservation, Arc<Progress>)> {
+    fn reserve(self: &Arc<Self>, key @ (g, u): Key) -> Result<(Reservation, Arc<Progress>)> {
         let mut busy = self.busy.lock();
         let s = &self.app.config.agent;
         let budget = s.daily_budget;
         let limit = s.daily_limit;
+        let weekly_limit = s.weekly_limit;
         let prefix = &self.app.config.prefix;
-        let day = self.app.store.utc_day();
-        let today = self.app.store.agent_usage_on(day, g, u)?;
-        if budget != 0. && today.guild_cost >= budget {
-            return Err(error(format!(
-                "El servidor ya gastó el presupuesto del agente de hoy (${budget:.2}). Se reinicia a medianoche UTC."
-            )));
-        }
-        if limit != 0 && !manager && today.runs.max(0) as u64 >= limit {
-            return Err(error(format!(
-                "Llegaste al límite de {limit} peticiones al agente por día. Se reinicia a medianoche UTC; mientras, tienes {}.",
-                code(&format!("{prefix}ask"))
-            )));
-        }
         if busy.contains_key(&key) {
             return Err(error(format!(
                 "Sigo con tu petición anterior. Espera a que termine o usa {}.",
                 code(&format!("{prefix}agent stop"))
             )));
         }
-        self.app.store.agent_record_on(day, g, u, 1, 0.)?;
+        let day = self.app.store.transaction(|tx| {
+            let day = tx.utc_day();
+            let today = tx.agent_usage_on(day, g, u)?;
+            if budget != 0. && today.guild_cost >= budget {
+                return Err(TagError::of(Kind::Agent, format!(
+                    "El servidor ya gastó el presupuesto del agente de hoy (${budget:.2}). Se reinicia a medianoche UTC."
+                )).into());
+            }
+            if tx.agent_week_runs(day, g, u)? >= weekly_limit {
+                return Err(TagError::of(Kind::Agent, format!(
+                    "Llegaste al límite de {weekly_limit} tareas del agente esta semana. Se reinicia el lunes a medianoche UTC."
+                )).into());
+            }
+            if limit != 0 && today.runs.max(0) as u64 >= limit {
+                let tasks = if limit == 1 { "tarea" } else { "tareas" };
+                return Err(TagError::of(Kind::Agent, format!(
+                    "Llegaste al límite de {limit} {tasks} del agente por día. Se reinicia a medianoche UTC."
+                )).into());
+            }
+            tx.agent_record_on(day, g, u, 1, 0.)?;
+            Ok(day)
+        })?;
         let progress = Arc::new(Progress::new());
         busy.insert(
             key,
@@ -318,7 +323,7 @@ impl Agent {
         }
         let agent = self.clone();
         let (reservation, progress) =
-            tokio::task::spawn_blocking(move || agent.reserve(key, manager)).await??;
+            tokio::task::spawn_blocking(move || agent.reserve(key)).await??;
         let turn = EarlyTyping::run(
             ctx,
             progress.track(ctx, self.execute(ctx, key, prompt, &progress)),
@@ -475,7 +480,16 @@ impl Agent {
 
     async fn status(&self, ctx: &Context, key @ (g, u): Key, manager: bool) -> Result {
         let store = self.app.store.clone();
-        let today = tokio::task::spawn_blocking(move || store.agent_today(g, u)).await??;
+        let (today, weekly) = tokio::task::spawn_blocking(move || {
+            store.transaction(|tx| {
+                let day = tx.utc_day();
+                Ok((
+                    tx.agent_usage_on(day, g, u)?,
+                    tx.agent_week_runs(day, g, u)?,
+                ))
+            })
+        })
+        .await??;
         let s = &self.app.config.agent;
         let mut rows = vec![];
         if let Some(Activity::Working { progress, .. }) = self.busy.lock().get(&key) {
@@ -488,11 +502,19 @@ impl Agent {
                 ),
             ))
         }
+        let weekly_limit = s.weekly_limit;
         let mut runs = grouped(today.runs);
         if s.daily_limit != 0 {
             runs.push_str(&format!(" de {}", s.daily_limit))
         }
-        rows.push(("Tus peticiones hoy", runs));
+        rows.push((
+            "Tus peticiones hoy",
+            format!("{runs} · reinicio a medianoche UTC"),
+        ));
+        rows.push((
+            "Esta semana",
+            format!("{weekly} de {weekly_limit} · reinicio el lunes a medianoche UTC"),
+        ));
         rows.push(("Tu gasto hoy", format!("${:.4}", today.cost)));
         let session = self
             .app

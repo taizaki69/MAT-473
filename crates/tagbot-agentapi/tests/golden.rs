@@ -122,7 +122,7 @@ fn test_settings_come_from_the_environment() {
     ]);
     let a = agent_settings(&env, "a", "b").unwrap();
     assert!(a.ready() && a.api_key == "sk-ant" && a.effort == "high");
-    assert!(a.daily_limit == 5 && a.session_budget == 1.5 && a.network == "limited");
+    assert!(a.daily_limit == 1 && a.session_budget == 1.5 && a.network == "limited");
     assert!(a.model == "claude-opus-5-5" && a.bot_name == "a");
     assert!(
         !agent_settings(env.set("AGENT", "off"), "a", "b")

@@ -124,7 +124,7 @@ fn page_text(state: &App, t: &Topic, g: Option<u64>) -> Result<String> {
             if !state.ai_allowed(g){return Ok("⚠️ La IA no está disponible en este servidor.".into())}
             let limits = [
                 (config.chat.daily_limit, "mensajes"),
-                (config.agent.daily_limit, "tareas del agente"),
+                (config.agent.daily_limit, if config.agent.daily_limit == 1 {"tarea del agente"} else {"tareas del agente"}),
                 (config.images.user_daily_limit, "imágenes"),
             ].into_iter().filter(|(n,_)| *n != 0)
              .map(|(n,s)|format!("{n} {s}")).collect::<Vec<_>>();

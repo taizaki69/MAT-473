@@ -62,11 +62,13 @@ async fn test_daily_limit_busy_and_empty_prompts_are_refused() {
     let mut g = guild(200);
     g["owner_id"] = json!("42");
     h.bot.dispatch("GUILD_CREATE", g).await;
-    assert_eq!(
-        h.command(",agent hola").await.last().unwrap().data()["content"],
-        "42."
+    assert!(
+        h.command(",agent hola").await[0]
+            .body
+            .to_string()
+            .contains("límite de 3")
     );
-    assert_eq!(h.today().runs, 4);
+    assert_eq!(h.today().runs, 3);
     let h = Harness::held().await;
     h.bot.submit(CREATE, message(",agent largo"));
     h.fake.wait(&h.fake.started).await;
@@ -614,4 +616,50 @@ async fn broken_event_stream_interrupts_remote_execution_and_refunds() {
     assert_eq!(events[0]["events"][0]["type"], "user.message");
     assert_eq!(events[1]["events"][0]["type"], "user.interrupt");
     assert_eq!(h.today().runs, 0);
+}
+
+#[tokio::test]
+async fn daily_and_weekly_limits_cover_replies_and_survive_reset() {
+    let h = Harness::new(
+        Fake::default(),
+        |c| c.agent.daily_limit = AgentSettings::default().daily_limit,
+        |_| {},
+    )
+    .await;
+    let store = &h.state.store;
+    store.set_clock(|| "2026-12-17T10:00:00Z".parse().unwrap());
+    let day = store.utc_day();
+    for n in 1..=3 {
+        store
+            .agent_record_on(day - chrono::Days::new(n), 200, 42, 1, 0.)
+            .unwrap();
+    }
+    h.command(",agent tarea").await;
+    h.bot.dispatch(CREATE, reply(10001, "otra")).await;
+    assert!(
+        h.rest
+            .take()
+            .iter()
+            .any(|call| call.body.to_string().contains("medianoche UTC"))
+    );
+    h.command(",agent reset").await;
+    store.set_clock(|| "2026-12-18T00:00:00Z".parse().unwrap());
+    h.command(",agent quinta").await;
+    store.set_clock(|| "2026-12-20T23:59:59Z".parse().unwrap());
+    assert!(
+        h.command(",agent estado").await[0]
+            .body
+            .to_string()
+            .contains("5 de 5")
+    );
+    assert!(
+        h.command(",agent sexta").await[0]
+            .body
+            .to_string()
+            .contains("lunes")
+    );
+    assert_eq!(h.fake.requests("/events").len(), 2);
+    store.set_clock(|| "2026-12-21T00:00:00Z".parse().unwrap());
+    h.command(",agent lunes").await;
+    assert_eq!(h.fake.requests("/events").len(), 3);
 }

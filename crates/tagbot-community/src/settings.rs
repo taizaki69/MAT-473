@@ -219,7 +219,14 @@ fn usage_text(s: &App, g: u64, u: u64, manager: bool) -> tagbot_core::StoreResul
     let p = &config.prefix;
     let chat = s.store.chat_today(g, u)?;
     let images = s.store.image_today(g, u)?;
-    let agent = s.store.agent_today(g, u)?;
+    let day = s.store.utc_day();
+    let agent = s.store.agent_usage_on(day, g, u)?;
+    let weekly = s.store.agent_week_runs(day, g, u)?;
+    let tasks = if config.agent.daily_limit == 1 {
+        "tarea"
+    } else {
+        "tareas"
+    };
     let mut text = information(
         &[
             (
@@ -232,7 +239,11 @@ fn usage_text(s: &App, g: u64, u: u64, manager: bool) -> tagbot_core::StoreResul
             ),
             (
                 &code(&format!("{p}agent")),
-                &format!("{} tareas", count(agent.runs, config.agent.daily_limit)),
+                &format!(
+                    "{} {tasks} · esta semana {weekly} de {}",
+                    count(agent.runs, config.agent.daily_limit),
+                    config.agent.weekly_limit
+                ),
             ),
         ],
         "Hoy",
