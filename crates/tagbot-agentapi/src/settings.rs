@@ -61,7 +61,7 @@ impl Default for AgentSettings {
             price_output: 10.,
             price_search: 0.01,
             // Con «small» (1 CPU y 1 GB) no arranca el visor de vídeo.
-            container_size: "medium".into(),
+            container_size: "large".into(),
         }
     }
 }

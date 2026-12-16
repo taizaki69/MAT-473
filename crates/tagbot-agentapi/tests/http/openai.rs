@@ -73,7 +73,7 @@ async fn test_a_turn_runs_in_a_session_from_the_template_and_returns_files_and_c
         .unwrap();
     assert_eq!(
         environment,
-        json!({"type":"openai_hosted","environment_template_id":"envtmpl_1","container_size":"medium","capability_directories":["/workspace/skills"]})
+        json!({"type":"openai_hosted","environment_template_id":"envtmpl_1","container_size":"large","capability_directories":["/workspace/skills"]})
     );
     let files = files.as_array().unwrap();
     assert_eq!(files.len(), 2);
@@ -145,7 +145,7 @@ async fn test_a_turn_runs_in_a_session_from_the_template_and_returns_files_and_c
     assert!(f.calls(USAGE).is_empty());
     f.json(USAGE, json!({"data":[first]}));
     c.settle(sid, &mut result, 0.).await.unwrap();
-    assert!((result.cost - 0.044).abs() < 1e-12);
+    assert!((result.cost - 0.134).abs() < 1e-12);
     let event = &f.calls(EVENT)[0];
     assert_eq!(
         event.json(),
@@ -438,7 +438,7 @@ async fn recent_opaque_ids_and_late_search_charges_survive_restart() {
         .await
         .unwrap();
     assert_eq!(result.cost, 0.01);
-    for expected in [0.034, 0.] {
+    for expected in [0.124, 0.] {
         f.json(USAGE, json!({"data":[turn("a","completed")]}));
         let previous = result.total_cost;
         f.openai()
@@ -451,8 +451,8 @@ async fn recent_opaque_ids_and_late_search_charges_survive_restart() {
         c.state(sid).unwrap()["billed"].as_array().unwrap().len(),
         50
     );
-    assert!((f.store.agent_today(200, 42).unwrap().cost - 0.044).abs() < 1e-10);
-    assert!((f.store.agent_session(200, 42).unwrap().unwrap().cost - 0.044).abs() < 1e-10);
+    assert!((f.store.agent_today(200, 42).unwrap().cost - 0.134).abs() < 1e-10);
+    assert!((f.store.agent_session(200, 42).unwrap().unwrap().cost - 0.134).abs() < 1e-10);
     f.done();
 }
 
@@ -482,7 +482,7 @@ async fn failed_accounting_rolls_back_the_billed_marker() {
         .settle_and_record("sess_1", &mut result, 0., (200, 42))
         .await
         .unwrap();
-    assert!((f.store.agent_today(200, 42).unwrap().cost - 0.034).abs() < 1e-10);
+    assert!((f.store.agent_today(200, 42).unwrap().cost - 0.124).abs() < 1e-10);
     f.done();
 }
 

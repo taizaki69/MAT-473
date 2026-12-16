@@ -324,7 +324,7 @@ async fn test_the_reply_goes_out_before_the_cost_is_counted() {
     assert_eq!(h.today().cost, 0.);
     h.fake.release_usage.cancel();
     h.bot.idle().await;
-    assert!((h.today().cost - 0.034).abs() < 1e-10);
+    assert!((h.today().cost - 0.124).abs() < 1e-10);
     let calls = h.rest.take();
     assert_eq!(calls[0].method, Method::Patch);
     assert!(calls[0].body.to_string().contains("tope de $0.01"));
@@ -344,7 +344,7 @@ async fn reset_during_settlement_leaves_new_session_untouched() {
         .unwrap();
     h.fake.release_usage.cancel();
     h.bot.idle().await;
-    assert!((h.today().cost - 0.034).abs() < 1e-10);
+    assert!((h.today().cost - 0.124).abs() < 1e-10);
     let row = h.state.store.agent_session(200, 42).unwrap().unwrap();
     assert_eq!(row.session_id, "sess_new");
     assert_eq!(row.cost, 0.);
@@ -358,7 +358,7 @@ async fn failed_discord_delivery_still_bills_openai() {
     h.fake.release_usage.cancel();
     h.command(",agent algo").await;
     assert_eq!(h.today().runs, 1);
-    assert!((h.today().cost - 0.034).abs() < 1e-10);
+    assert!((h.today().cost - 0.124).abs() < 1e-10);
 }
 
 struct Seal;
@@ -584,7 +584,7 @@ async fn both_providers_resume_on_disk_without_rebilling() -> anyhow::Result<()>
             session = Some(row.session_id);
             let today = state.store.agent_today(200, 42)?;
             let expected = if use_openai {
-                0.034 * turn as f64
+                0.124 * turn as f64
             } else {
                 0.12
             };

@@ -28,7 +28,7 @@ pub const MAX_INLINE_UPLOAD: usize = 5 * 1024 * 1024;
 pub const INBOX: &str = "/workspace/inbox";
 pub const FINISHED: [&str; 4] = ["completed", "failed", "cancelled", "incomplete"];
 pub const OPENAI_PRICES: [(&str, (f64, f64, f64)); 1] = [("gpt-6.3-astra", (8., 0.4, 40.))];
-pub const CONTAINER_PRICES: [(&str, f64); 2] = [("small", 0.03), ("medium", 0.12)];
+pub const CONTAINER_PRICES: [(&str, f64); 3] = [("small", 0.03), ("medium", 0.12), ("large", 0.48)];
 
 // Codex descubre las habilidades en el entorno antes del primer turno.
 // Separarlas de inbox evita que un adjunto con el mismo nombre las sustituya.
