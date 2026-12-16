@@ -405,6 +405,10 @@ impl OpenAIAgentClient {
                 kind @ ("command_execution" | "web_search_call") => {
                     progress(describe_step(kind, item)).await
                 }
+                "mcp_call" => {
+                    // No publicar argumentos ni resultados de herramientas en el canal.
+                    progress("🛠️ Usando una herramienta externa".into()).await
+                }
                 "message" if item["role"] == "assistant" && item["phase"] != "final_answer" => {
                     let text = array(&item["content"])
                         .iter()

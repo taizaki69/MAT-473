@@ -7,46 +7,108 @@ use tokio::time::{Instant, sleep};
 
 pub struct Progress {
     started: Instant,
-    steps: Mutex<VecDeque<String>>,
+    state: Mutex<State>,
 }
+
+#[derive(Default)]
+struct State {
+    channel: Option<u64>,
+    phase: &'static str,
+    steps: VecDeque<String>,
+    updates: usize,
+    last: Option<Instant>,
+}
+impl State {
+    fn current(&self) -> &str {
+        self.steps.back().map(String::as_str).unwrap_or("Pensando…")
+    }
+}
+
 impl Progress {
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
-            steps: Mutex::default(),
+            state: Mutex::default(),
         }
     }
-    pub fn elapsed(&self) -> String {
-        let s = self.started.elapsed().as_secs();
+    pub fn phase(&self, channel: u64, phase: &'static str) {
+        let mut state = self.state.lock();
+        state.channel = Some(channel);
+        state.phase = phase;
+    }
+
+    #[cfg(test)]
+    pub fn current(&self) -> String {
+        self.state.lock().current().to_owned()
+    }
+
+    pub fn step(&self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        state.updates += 1;
+        state.last = Some(Instant::now());
+        if state.steps.back() != Some(&text) {
+            if state.steps.len() == 4 {
+                state.steps.pop_front();
+            }
+            state.steps.push_back(text)
+        }
+    }
+
+    fn duration(s: u64) -> String {
         if s >= 60 {
             format!("{} min {} s", s / 60, s % 60)
         } else {
             format!("{s} s")
         }
     }
-    pub fn current(&self) -> String {
-        self.steps
-            .lock()
-            .back()
-            .cloned()
-            .unwrap_or_else(|| "Pensando…".into())
+
+    fn summary(&self, state: &State) -> String {
+        let mut summary = format!(
+            "{} · {}",
+            state.phase,
+            Self::duration(self.started.elapsed().as_secs())
+        );
+        if let Some(last) = state.last {
+            summary.push_str(&format!(
+                " · avisos: {} · último hace {}",
+                state.updates,
+                Self::duration(last.elapsed().as_secs())
+            ));
+        }
+        summary
     }
-    pub fn step(&self, text: String) {
-        let mut steps = self.steps.lock();
-        if !text.is_empty() && steps.back() != Some(&text) {
-            if steps.len() == 4 {
-                steps.pop_front();
+
+    pub fn status(&self, channel: u64) -> String {
+        let state = self.state.lock();
+        let mut text = self.summary(&state);
+        // El comando de estado puede llegar desde otro canal con otro público.
+        if state.channel == Some(channel) {
+            for step in &state.steps {
+                text.push_str("\n- ");
+                text.push_str(step);
             }
-            steps.push_back(text)
         }
+        text
     }
+
     pub(crate) fn render(&self, prefix: &str) -> String {
-        let mut text = format!("⏳ **Trabajando…** · {}", self.elapsed());
-        let steps = self.steps.lock();
-        if steps.is_empty() {
-            text.push_str("\n-# 🧠 Pensando…")
+        let state = self.state.lock();
+        let mut text = if state.channel.is_some() {
+            format!("⏳ **{}**", self.summary(&state))
+        } else {
+            format!(
+                "⏳ **Trabajando…** · {}",
+                Self::duration(self.started.elapsed().as_secs())
+            )
+        };
+        if state.steps.is_empty() && state.channel.is_none() {
+            text.push_str("\n-# 🧠 ");
+            text.push_str(state.current());
         }
-        for step in steps.iter() {
+        for step in &state.steps {
             text.push_str("\n-# ");
             text.push_str(step)
         }

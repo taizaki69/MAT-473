@@ -185,17 +185,33 @@ async fn test_status_shows_what_the_agent_is_doing() {
         loop {
             h.bot.submit(CREATE, message(",agent estado"));
             h.wait_for("Ahora mismo").await;
-            if h.rest
-                .take()
-                .iter()
-                .any(|c| c.body.to_string().contains("python a.py"))
-            {
+            if h.rest.take().iter().any(|c| {
+                let text = c.body.to_string();
+                text.contains("python a.py")
+                    && text.contains("Ejecutando la tarea")
+                    && text.contains("último hace")
+            }) {
                 break;
             }
         }
     })
     .await
     .unwrap();
+    let mut other = message(",agent estado");
+    other["channel_id"] = json!("301");
+    h.bot.submit(CREATE, other);
+    h.wait_for("Ahora mismo").await;
+    let status = h.rest.take();
+    assert!(
+        status
+            .iter()
+            .any(|c| c.body.to_string().contains("Ejecutando la tarea"))
+    );
+    assert!(
+        !status
+            .iter()
+            .any(|c| c.body.to_string().contains("python a.py"))
+    );
     h.bot.submit(CREATE, message(",agent cancelar"));
     h.wait_for("Parando").await;
     assert_eq!(
@@ -324,6 +340,10 @@ async fn test_the_reply_goes_out_before_the_cost_is_counted() {
     h.fake.wait(&h.fake.usage).await;
     assert_eq!(h.rest.take().last().unwrap().body["content"], "Hecho.");
     assert_eq!(h.today().cost, 0.);
+    h.bot.submit(CREATE, message(",agent estado"));
+    h.wait_for("calculando el coste").await;
+    let body = h.rest.take()[0].body.to_string();
+    assert!(body.contains("calculando el coste") && body.contains("large"));
     h.fake.release_usage.cancel();
     h.bot.idle().await;
     assert!((h.today().cost - 0.124).abs() < 1e-10);

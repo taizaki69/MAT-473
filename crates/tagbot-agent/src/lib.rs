@@ -347,8 +347,11 @@ impl Agent {
             Some(Activity::Working { cancel, .. }) => cancel.clone(),
             _ => return Err(Error::Check),
         };
+        let channel = ctx.channel_id();
+        progress.phase(channel, "En cola");
         let prepare = async {
             let slot = self.slots.acquire().await.map_err(Error::internal)?;
+            progress.phase(channel, "Preparando sesión y adjuntos");
             let budget = self.app.config.agent.daily_budget;
             if budget != 0. {
                 // Otros turnos pueden haber agotado el presupuesto mientras esperaba el semáforo.
@@ -387,6 +390,7 @@ impl Agent {
             }
             if let Some(Activity::Working { session, .. }) = busy.get_mut(&key) {
                 *session = Some(sid.clone());
+                progress.phase(channel, "Ejecutando la tarea");
                 return true;
             }
             false
@@ -492,15 +496,16 @@ impl Agent {
         .await??;
         let s = &self.app.config.agent;
         let mut rows = vec![];
-        if let Some(Activity::Working { progress, .. }) = self.busy.lock().get(&key) {
-            rows.push((
+        match self.busy.lock().get(&key) {
+            Some(Activity::Working { progress, .. }) => {
+                rows.push(("Ahora mismo", progress.status(ctx.channel_id())))
+            }
+            Some(Activity::Sending) => rows.push(("Ahora mismo", "Enviando el resultado".into())),
+            Some(Activity::Settling(_)) => rows.push((
                 "Ahora mismo",
-                format!(
-                    "trabajando desde hace {} · {}",
-                    progress.elapsed(),
-                    progress.current()
-                ),
-            ))
+                "Resultado enviado · calculando el coste".into(),
+            )),
+            None => {}
         }
         let weekly_limit = s.weekly_limit;
         let mut runs = grouped(today.runs);
@@ -521,6 +526,17 @@ impl Agent {
             .store
             .agent_session(g, u)?
             .filter(|r| !self.client.expired(r));
+        if let Provider::OpenAI(client) = &self.client {
+            // Las conversaciones abiertas conservan el tamaño original aunque cambie el predeterminado.
+            if let Some(row) = &session {
+                let state = client.state(&row.session_id)?;
+                if let Some(size) = state["container"].as_str() {
+                    rows.push(("Entorno de la sesión", code(size)));
+                }
+            } else {
+                rows.push(("Próximo entorno", code(&s.container_size)));
+            }
+        }
         rows.push((
             "Conversación",
             session.map_or_else(

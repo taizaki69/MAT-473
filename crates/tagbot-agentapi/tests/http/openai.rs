@@ -249,6 +249,7 @@ async fn test_progress_reports_the_steps_of_the_running_turn() {
     let f = Fake::new().await;
     let c = f.session().await;
     let data = json!({"data":[
+        {"id":"i5","type":"mcp_call","turn_id":"live","arguments":"privado"},
         {"id":"i4","type":"command_execution","turn_id":"old","command":"ls"},
         {"id":"i3","type":"message","turn_id":"live","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Voy a hacer la gráfica."}]},
         {"id":"i2","type":"web_search_call","turn_id":"live","action":{"query":"btc hoy"}},
@@ -268,7 +269,8 @@ async fn test_progress_reports_the_steps_of_the_running_turn() {
         [
             "💻 `python plot.py`",
             "🔎 Buscando «btc hoy»",
-            "💬 Voy a hacer la gráfica."
+            "💬 Voy a hacer la gráfica.",
+            "🛠️ Usando una herramienta externa"
         ]
     );
     f.done()

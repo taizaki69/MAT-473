@@ -50,6 +50,7 @@ async fn test_progress_message_appears_updates_and_is_deleted() -> Result {
     let (bot, rest) = Builder::default().test()?;
     let ctx = bot.context("MESSAGE_CREATE", message(",agent hola"));
     let p = Progress::new();
+    p.phase(300, "Ejecutando la tarea");
     p.step("🔎 Buscando «btc»".into());
     p.track(&ctx, async {
         sleep(Duration::from_secs(7)).await;
@@ -59,7 +60,7 @@ async fn test_progress_message_appears_updates_and_is_deleted() -> Result {
         assert_eq!(calls.len(), 1);
         assert_eq!(
             calls[0].body["content"],
-            "⏳ **Trabajando…** · 8 s\n-# 🔎 Buscando «btc»\n-# `,agent stop` lo para."
+            "⏳ **Ejecutando la tarea · 8 s · avisos: 1 · último hace 8 s**\n-# 🔎 Buscando «btc»\n-# `,agent stop` lo para."
         );
         p.step("💻 `python a.py`".into());
         sleep(Duration::from_secs(2)).await;
