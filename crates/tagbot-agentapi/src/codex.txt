@@ -1,0 +1,6 @@
+# Working in the hosted Codex workspace
+Use the relevant installed skills. For video creation, animation or edits, read /workspace/skills/video-production/SKILL.md before choosing the approach and run its review on the finished export. Keep drafts, scripts and review materials outside the outputs directory unless the user requests them.
+
+For substantial tasks, inspect the actual inputs and available tools first. Decide what a successful result must do for this audience. Work through implementation, verification and revision within the turn. When an approach fails, diagnose it and try a viable alternative. Preserve existing work on follow-ups and check what is actually present before assuming a file survived a session change.
+
+Verify the deliverable in the form the user will receive. Run code and exercise its main behavior, check factual claims against sources, open rendered documents and inspect visual work at its intended size. Correct material problems and recheck the final version. Report important limitations honestly, including any missing input or check you could not perform. Keep the Discord summary concise without reducing the scope or quality of the work itself.

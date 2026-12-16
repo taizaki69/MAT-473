@@ -30,6 +30,33 @@ pub const FINISHED: [&str; 4] = ["completed", "failed", "cancelled", "incomplete
 pub const OPENAI_PRICES: [(&str, (f64, f64, f64)); 1] = [("gpt-6.3-astra", (8., 0.4, 40.))];
 pub const CONTAINER_PRICES: [(&str, f64); 2] = [("small", 0.03), ("medium", 0.12)];
 
+// Codex descubre las habilidades en el entorno antes del primer turno.
+// Separarlas de inbox evita que un adjunto con el mismo nombre las sustituya.
+fn hosted_environment(template: &str, size: &str) -> Value {
+    const ROOT: &str = "/workspace/skills";
+    let files = [
+        (
+            "SKILL.md",
+            include_str!("../skills/video-production/SKILL.md"),
+        ),
+        (
+            "scripts/review.py",
+            include_str!("../skills/video-production/scripts/review.py"),
+        ),
+    ]
+    .map(|(name, content)| {
+        json!({
+            "type":"inline",
+            "path":format!("{ROOT}/video-production/{name}"),
+            "data":STANDARD.encode(content),
+        })
+    });
+    json!({
+        "type":"openai_hosted","environment_template_id":template,"container_size":size,
+        "capability_directories":[ROOT],"files":files,
+    })
+}
+
 pub fn poll_delay(elapsed: f64) -> f64 {
     if elapsed < FAST_FOR {
         POLL_FAST
@@ -242,9 +269,9 @@ impl OpenAIAgentClient {
         }
         let (_, template) = self.ensure().await?;
         let s = &self.settings;
-        let body = json!({"agent":{"model":s.model,"instructions":system_prompt(s),
+        let body = json!({"agent":{"model":s.model,"instructions":format!("{}\n\n{}", system_prompt(s), include_str!("codex.txt").trim()),
             "reasoning":{"effort":s.effort},"tools":[{"type":"web_search"}]},
-            "environment":{"type":"openai_hosted","environment_template_id":template,"container_size":s.container_size},
+            "environment":hosted_environment(&template, &s.container_size),
             "metadata":{"app":"tagbot","guild_id":guild_id.to_string(),"user_id":user_id.to_string()}});
         let info = self.http().post("/agents/sessions", body).await?;
         let sid = id(&info)?;
@@ -261,7 +288,10 @@ impl OpenAIAgentClient {
             .agent_session_set(guild_id, user_id, sid)
             .map_err(storage_error)?;
         self.fresh.lock().insert(sid.into());
-        info!("Sesión de ,agent (OpenAI) nueva para {guild_id}/{user_id}: {sid}");
+        info!(
+            "Sesión de ,agent (OpenAI) nueva con modelo={} esfuerzo={}",
+            s.model, s.effort
+        );
         Ok((sid.into(), 0., true))
     }
     pub async fn upload(

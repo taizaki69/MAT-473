@@ -1,5 +1,6 @@
 //! tagbot/agent_openai.py: turnos, plantillas, espera, cancelación y liquidación.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::HashSet;
 const TEMPLATE: &str = "POST /v1/agents/environments/templates";
 const CREATE: &str = "POST /v1/agents/sessions";
@@ -62,12 +63,38 @@ async fn test_a_turn_runs_in_a_session_from_the_template_and_returns_files_and_c
     let body = f.calls(CREATE)[0].json();
     assert_eq!(
         body["agent"],
-        json!({"model":"gpt-6.1-sol","reasoning":{"effort":"medium"},"tools":[{"type":"web_search"}],"instructions":system_prompt(&c.settings)})
+        json!({"model":"gpt-6.1-sol","reasoning":{"effort":"medium"},"tools":[{"type":"web_search"}],"instructions":format!("{}\n\n{}",system_prompt(&c.settings),include_str!("../../src/codex.txt").trim())})
     );
+    let mut environment = body["environment"].clone();
+    let files = environment
+        .as_object_mut()
+        .unwrap()
+        .remove("files")
+        .unwrap();
     assert_eq!(
-        body["environment"],
-        json!({"type":"openai_hosted","environment_template_id":"envtmpl_1","container_size":"medium"})
+        environment,
+        json!({"type":"openai_hosted","environment_template_id":"envtmpl_1","container_size":"medium","capability_directories":["/workspace/skills"]})
     );
+    let files = files.as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for (name, expected) in [
+        (
+            "SKILL.md",
+            include_str!("../../skills/video-production/SKILL.md"),
+        ),
+        (
+            "scripts/review.py",
+            include_str!("../../skills/video-production/scripts/review.py"),
+        ),
+    ] {
+        let path = format!("/workspace/skills/video-production/{name}");
+        let file = files.iter().find(|f| f["path"] == path).unwrap();
+        assert_eq!(file["type"], "inline");
+        assert_eq!(
+            STANDARD.decode(file["data"].as_str().unwrap()).unwrap(),
+            expected.as_bytes()
+        );
+    }
     assert_eq!(
         body["metadata"],
         json!({"app":"tagbot","guild_id":"200","user_id":"42"})
