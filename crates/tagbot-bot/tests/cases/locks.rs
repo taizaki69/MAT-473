@@ -30,12 +30,26 @@ fn no_leaks(calls: &[Call]) {
     }
 }
 
+/// ,tienda deja un botón (mensaje 699); pulsarlo abre la tienda privada (mensaje 700).
+async fn open_shop(r: &Rig) -> Vec<Call> {
+    r.rest.reply(SEND, Ok(json!({"id":"699"})));
+    let button = r.cmd(",tienda").await;
+    assert_eq!(
+        sent(&button).data()["components"][0]["components"][0]["custom_id"],
+        "shop:open"
+    );
+    r.rest.reply(
+        "interactions/101/test/callback?with_response=true",
+        Ok(json!({"resource":{"message":{"id":"700"}}})),
+    );
+    r.interact(click(699, "shop:open")).await
+}
+
 pub(super) async fn buy_lock(r: &Rig) -> Result<()> {
     r.app.store.tegc_add(200, 42, 2000, "inicio")?;
     let balance = r.app.store.tegc(200, 42)?.balance;
-    r.rest.reply(SEND, Ok(json!({"id":"700"})));
-    let shop = r.cmd(",tienda").await;
-    assert!(sent(&shop).data()["components"].is_array());
+    let shop = open_shop(r).await;
+    assert!(shop.iter().any(|c| c.ephemeral()), "{shop:?}");
     r.interact(choose(700, "shop:item", "uwu")).await;
     let mut person = choose(700, "shop:person", &TARGET.to_string());
     person["data"]["component_type"] = json!(5);
@@ -280,6 +294,12 @@ async fn test_the_bot_replies_to_the_repost() -> Result<()> {
                 reply.data()["content"],
                 seal(&format!("Mostrando tag: `{SECRET}`\n{ANSWER}"), "uwu", &[])
             ),
+            // ,tienda solo deja el botón que abre la tienda privada.
+            ",tienda perroverde" => assert_eq!(
+                reply.data()["components"][0]["components"][0]["custom_id"],
+                "shop:open",
+                "{calls:?}"
+            ),
             _ => assert!(!desc(reply).is_empty(), "{calls:?}"),
         }
     }
@@ -368,8 +388,8 @@ async fn locked_shop_title_and_profile() -> Result<()> {
     let r = Rig::new().await?;
     r.app.store.tegc_add(200, 42, 2000, "inicio")?;
     r.app.put_lock(200, 42, OWNER, None, "uwu", false)?;
-    r.rest.reply(SEND, Ok(json!({"id":"700"})));
-    r.cmd(",tienda").await;
+    let shop = open_shop(&r).await;
+    no_leaks(&shop);
     let selected = r.interact(choose(700, "shop:item", "titulo")).await;
     assert_eq!(selected[0].body["type"], 7);
     assert!(!desc(&selected[0]).is_empty() && !desc(&selected[0]).contains("Comprar"));

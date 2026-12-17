@@ -20,7 +20,13 @@ fn order(key: &str) -> Order {
         title: String::new(),
         available: true,
         allowed: true,
-        money: "🪙".into(),
+        coin: Coin {
+            text: "🪙".into(),
+            emoji: json!({"name":"🪙"}),
+            name: "TEGCpoints".into(),
+        },
+        roulette: false,
+        payment: Payment::Coins,
     }
 }
 #[test]
@@ -245,5 +251,127 @@ fn racing_purchases_observe_balance_limit_and_last_shield() -> anyhow::Result<()
     assert_eq!(s.store.tegc(G, V)?.shields, 0);
     assert_eq!(s.uwu_mode(G, V), Some("mock"));
     assert_eq!(s.store.tegc(G, U)?.balance, 1250);
+    Ok(())
+}
+
+#[test]
+fn the_roulette_costs_half_and_sometimes_backfires() -> anyhow::Result<()> {
+    let s = state(100_000)?;
+    let (mut hit, mut back) = (0, 0);
+    for _ in 0..40 {
+        let r = Order {
+            roulette: true,
+            ..order("uwu")
+        }
+        .buy(&s)?;
+        assert!(r.charged, "{:?}", r.embed);
+        if s.lock(G, V)?.is_some() {
+            hit += 1;
+            assert_eq!(r.embed["title"], "✅ ¡Ruleta!");
+            s.remove_lock(G, V)?;
+        } else {
+            back += 1;
+            assert_eq!(r.embed["title"], "¡Te salió el tiro por la culata!");
+            assert!(s.lock(G, U)?.is_some_and(|l| l.bought));
+            s.remove_lock(G, U)?;
+        }
+    }
+    // La probabilidad de que salga siempre lo mismo en 40 tiradas es 2⁻³⁹.
+    assert!(hit > 0 && back > 0, "{hit} {back}");
+    assert_eq!(s.store.tegc(G, U)?.balance, 100_000 - 40 * 300);
+    Ok(())
+}
+#[test]
+fn nobody_plays_the_roulette_for_free() -> anyhow::Result<()> {
+    let s = state(10_000)?;
+    let refused = |o: Order, why: &str| -> anyhow::Result<()> {
+        let r = o.buy(&s)?;
+        assert!(
+            !r.charged && r.embed["description"].as_str().unwrap().contains(why),
+            "{:?}",
+            r.embed
+        );
+        Ok(())
+    };
+    // Con un lock puesto, que le tocara a quien compra se rechazaría sin cobrar.
+    s.put_lock(G, U, OWNER, None, "mock", true)?;
+    refused(
+        Order {
+            roulette: true,
+            ..order("uwu")
+        },
+        "Con un lock puesto",
+    )?;
+    s.remove_lock(G, U)?;
+    s.store.tegc_add(G, OWNER, 10_000, "inicio")?;
+    refused(
+        Order {
+            roulette: true,
+            buyer: OWNER,
+            ..order("uwu")
+        },
+        "admin principal",
+    )?;
+    refused(
+        Order {
+            roulette: true,
+            ..order("escudo")
+        },
+        "solo es para locks",
+    )?;
+    assert_eq!(s.store.tegc(G, U)?.balance, 10_000);
+    Ok(())
+}
+#[test]
+fn a_backfire_does_not_use_your_own_shield() -> anyhow::Result<()> {
+    let s = state(100_000)?;
+    s.store.tegc_set(G, U, &[("shields", &1)])?;
+    for _ in 0..60 {
+        Order {
+            roulette: true,
+            ..order("uwu")
+        }
+        .buy(&s)?;
+        if s.lock(G, U)?.is_some() {
+            assert_eq!(s.store.tegc(G, U)?.shields, 1);
+            return Ok(());
+        }
+        s.remove_lock(G, V)?;
+    }
+    panic!("la ruleta nunca le tocó a quien compra");
+}
+#[test]
+fn sales_halve_every_price() -> anyhow::Result<()> {
+    let s = state(5000)?;
+    s.store.pot_sale(G, timestamp(Utc::now()) + 3600.)?;
+    assert!(order("escudo").buy(&s)?.charged);
+    assert_eq!(s.store.tegc(G, U)?.balance, 5000 - 375);
+    assert!(
+        Order {
+            roulette: true,
+            ..order("uwu1h")
+        }
+        .buy(&s)?
+        .charged
+    );
+    assert_eq!(s.store.tegc(G, U)?.balance, 5000 - 375 - 625);
+    Ok(())
+}
+#[test]
+fn box_locks_are_spent_instead_of_points() -> anyhow::Result<()> {
+    let s = state(0)?;
+    s.store.token_add(G, U, 0, 1)?;
+    let boxed = || Order {
+        payment: Payment::BoxLock,
+        ..order("uwu")
+    };
+    let r = boxed().buy(&s)?;
+    assert!(r.charged, "{:?}", r.embed);
+    assert_eq!(r.embed["title"], "✅ uwulock de caja");
+    assert!(s.lock(G, V)?.is_some());
+    assert_eq!(s.store.tokens(G, U)?, (0, 0));
+    s.remove_lock(G, V)?;
+    let r = boxed().buy(&s)?;
+    assert!(!r.charged && r.embed["description"] == "Ya no te quedan locks de caja.");
     Ok(())
 }

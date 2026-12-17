@@ -65,7 +65,8 @@ async fn test_slash_commands_register_with_valid_parameters() -> Result {
     let (bot, r) = all()?;
     assert_eq!(bot.commands().count(), 65);
     assert_eq!(bot.slash_json(), SLASH.as_slice());
-    assert_eq!(bot.slash_json().len(), 12);
+    // 13 con /tienda, la tienda privada.
+    assert_eq!(bot.slash_json().len(), 13);
     assert_eq!(bot.slash_json()[0]["options"].as_array().unwrap().len(), 12);
     bot.sync(999, Some(200)).await?;
     let v = r.take();

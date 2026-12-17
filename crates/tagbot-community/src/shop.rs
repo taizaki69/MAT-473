@@ -1,8 +1,8 @@
 //! Catálogo y compras de tagbot/points.py y controles de tagbot/shop.py.
 use crate::{
-    acquire, blocking, guild, menu,
-    points::{NAME, coin, display, points, timestamp},
-    reply_view, space, titled,
+    acquire, blocking, guild,
+    points::{Coin, coin, display, points, timestamp},
+    pot, random, space, titled,
 };
 use chrono::{TimeDelta, Utc};
 use std::{sync::Arc, time::Duration};
@@ -10,8 +10,8 @@ use tagbot_app::{App, LockChange, app, ports::Sealer};
 use tagbot_core::{Store, StoreError, StoreResult, storage::Access};
 use tagbot_discord::{
     Context, Error, Out, Permissions, Result, Value, id, json,
-    messages::{code, display_name, failure, notice, success},
-    ui::{button, row, select, text_input, user_select},
+    messages::{display_name, failure, notice, success},
+    ui::{View, button, row, select, text_input, user_select},
 };
 use tagbot_uwu::seal_short;
 use tokio::sync::Mutex;
@@ -111,6 +111,17 @@ pub(crate) const ITEMS: &[Item] = &[
 fn item(key: &str) -> Option<&'static Item> {
     ITEMS.iter().find(|i| i.key == key)
 }
+/// El precio de catálogo, para devolver su valor cuando un premio no cabe.
+pub(crate) fn price_of(key: &str) -> i64 {
+    item(key).map_or(0, |i| i.price)
+}
+
+/// Con qué se paga: puntos o un lock ganado en la caja de un token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payment {
+    Coins,
+    BoxLock,
+}
 
 struct Purchase {
     charged: bool,
@@ -143,13 +154,48 @@ struct Order {
     title: String,
     available: bool,
     allowed: bool,
-    money: String,
+    coin: Coin,
+    /// 🎲 Ruleta: mitad de precio y la mitad de las veces le toca a quien compra.
+    roulette: bool,
+    payment: Payment,
+}
+
+/// El precio de hoy: mitad en rebajas del bote, y otra mitad en la ruleta.
+pub(crate) fn price(base: i64, sale: bool, roulette: bool) -> i64 {
+    let mut p = base;
+    if sale {
+        p /= 2
+    }
+    if roulette {
+        p /= 2
+    }
+    p
+}
+pub(crate) fn on_sale(store: &Store<impl Access>, g: u64) -> StoreResult<bool> {
+    Ok(store.pot(g)?.sale_until > timestamp(Utc::now()))
 }
 
 impl Order {
     fn buy(&self, state: &App) -> StoreResult<Purchase> {
         let (g, u, i) = (self.guild, self.buyer, self.item);
-        let target = if i.target() {
+        if self.roulette {
+            if !i.target() {
+                return Ok(Purchase::refused("La ruleta solo es para locks."));
+            }
+            // Sin estas dos comprobaciones, quien no puede recibir el lock
+            // jugaría gratis: si le toca a él, la compra se rechaza sin cobrar.
+            if state.config.ai_admins.contains(&u) {
+                return Ok(Purchase::refused(
+                    "Un admin principal no puede jugar a la ruleta.",
+                ));
+            }
+            if state.lock(g, u)?.is_some() {
+                return Ok(Purchase::refused(
+                    "Con un lock puesto no se juega a la ruleta.",
+                ));
+            }
+        }
+        let chosen = if i.target() {
             if !self.available {
                 return Ok(Purchase::refused("Los locks no están disponibles ahora."));
             }
@@ -171,11 +217,26 @@ impl Order {
         } else {
             u
         };
+        let target = if self.roulette && chosen != u {
+            let Some(backfire) = random::coin_flip() else {
+                return Ok(Purchase::refused(
+                    "No se pudo tirar la ruleta. No te cobro nada.",
+                ));
+            };
+            if backfire { u } else { chosen }
+        } else {
+            chosen
+        };
         let (purchase, _) =
-            state.lock_transaction(g, target, |tx, lock| self.apply(tx, target, lock))?;
+            state.lock_transaction(g, target, |tx, lock| self.apply(tx, target, chosen, lock))?;
         if i.target() && purchase.charged {
             if purchase.embed["title"] == "¡Bloqueado!" {
                 tracing::info!("Escudo de {target} paró un {} de {u}", i.key)
+            } else if self.roulette {
+                tracing::info!(
+                    "Ruleta de {u}: {} para {target} (eligió a {chosen}) en {g}",
+                    i.key
+                )
             } else {
                 tracing::info!("{u} compró {} para {target} en {g}", i.key)
             }
@@ -189,18 +250,35 @@ impl Order {
         &self,
         tx: &Store<impl Access>,
         target: u64,
+        chosen: u64,
         lock: Option<tagbot_app::Lock>,
     ) -> StoreResult<(Purchase, LockChange)> {
         let (g, u, i) = (self.guild, self.buyer, self.item);
         let refuse = |text: &str| Ok((Purchase::refused(text), LockChange::Keep));
-        let charge = || tx.tegc_spend(g, u, i.price, &format!("tienda {}", i.key));
+        let cost = price(i.price, on_sale(tx, g)?, self.roulette);
+        let reason = if self.roulette {
+            format!("tienda {} ruleta", i.key)
+        } else {
+            format!("tienda {}", i.key)
+        };
+        let boxed = self.payment == Payment::BoxLock;
+        let charge = || {
+            if boxed {
+                tx.token_lock_take(g, u)
+            } else {
+                tx.tegc_spend(g, u, cost, &reason)
+            }
+        };
         let broke = || {
+            if boxed {
+                return refuse("Ya no te quedan locks de caja.");
+            }
             refuse(&format!(
                 "{} {} cuesta {} {} y tienes {}.",
                 i.emoji,
                 i.name,
-                self.money,
-                points(i.price),
+                self.coin.text,
+                points(cost),
                 points(tx.tegc(g, u)?.balance)
             ))
         };
@@ -224,11 +302,19 @@ impl Order {
                 }
                 if target != u && shields > 0 {
                     tx.tegc_set(g, target, &[("shields", &(shields - 1))])?;
-                    let text = format!(
-                        "🛡️ <@{target}> tenía un escudo y paró tu {}. Los {} {NAME} se perdieron.",
-                        i.name,
-                        points(i.price)
-                    );
+                    let text = if boxed {
+                        format!(
+                            "🛡️ <@{target}> tenía un escudo y paró tu {} de caja.",
+                            i.name
+                        )
+                    } else {
+                        format!(
+                            "🛡️ <@{target}> tenía un escudo y paró tu {}. Los {} {} se perdieron.",
+                            i.name,
+                            points(cost),
+                            self.coin.name
+                        )
+                    };
                     let embed = titled("¡Bloqueado!", &text);
                     return Ok((
                         Purchase {
@@ -247,13 +333,39 @@ impl Order {
                     .ok_or(StoreError::Date)?;
                 let t = until.timestamp();
                 let style = if mode == "mock" { "mOdO bUrLa" } else { "uwu" };
-                let result = Purchase::paid(
-                    &format!("{mode}lock comprado"),
-                    &format!(
-                        "{} <@{target}> escribe en {style} hasta <t:{t}:t> (<t:{t}:R>).",
-                        i.emoji
-                    ),
-                );
+                let result = if self.roulette && target != chosen {
+                    Purchase {
+                        charged: true,
+                        embed: titled(
+                            "¡Te salió el tiro por la culata!",
+                            &format!(
+                                "🎲 <@{u}> jugó a la ruleta un {} para <@{chosen}> y le tocó a sí mismo: escribe en {style} hasta <t:{t}:t> (<t:{t}:R>).",
+                                i.name
+                            ),
+                        ),
+                    }
+                } else if self.roulette {
+                    Purchase::paid(
+                        "¡Ruleta!",
+                        &format!(
+                            "🎲 {} <@{target}> escribe en {style} hasta <t:{t}:t> (<t:{t}:R>).",
+                            i.emoji
+                        ),
+                    )
+                } else if boxed {
+                    Purchase::paid(
+                        &format!("{mode}lock de caja"),
+                        &format!("🎁 <@{target}> escribe en {style} hasta <t:{t}:t> (<t:{t}:R>).",),
+                    )
+                } else {
+                    Purchase::paid(
+                        &format!("{mode}lock comprado"),
+                        &format!(
+                            "{} <@{target}> escribe en {style} hasta <t:{t}:t> (<t:{t}:R>).",
+                            i.emoji
+                        ),
+                    )
+                };
                 Ok((
                     result,
                     LockChange::Put {
@@ -355,40 +467,53 @@ struct Shop {
 impl Shop {
     fn render(&self, ctx: &Context) -> Result<Out> {
         let g = guild(ctx)?;
-        let balance = app(ctx)?.store.tegc(g, ctx.user_id())?.balance;
-        let money = coin(&ctx.bot, g).text;
+        let state = app(ctx)?;
+        let balance = state.store.tegc(g, ctx.user_id())?.balance;
+        let sale_until = state.store.pot(g)?.sale_until;
+        let sale = sale_until > timestamp(Utc::now());
+        let coin = coin(&ctx.bot, g);
+        let money = &coin.text;
         let have = format!("Tienes {money} {}", points(balance));
         let Some(i) = self.item else {
-            let lines = ITEMS
+            let mut lines = ITEMS
                 .iter()
                 .map(|i| {
                     format!(
                         "{} **{}** · {money} {}\n-# {}",
                         i.emoji,
                         i.name,
-                        points(i.price),
+                        points(price(i.price, sale, false)),
                         i.description
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            if sale {
+                let t = sale_until as i64;
+                lines = format!("🏷️ Rebajas: todo a mitad de precio hasta <t:{t}:R>.\n\n{lines}");
+            }
             let options = ITEMS
                 .iter()
                 .map(|i| {
                     json!({
-                        "label":format!("{} · {}",i.name,points(i.price)),
+                        "label":format!("{} · {}",i.name,points(price(i.price, sale, false))),
                         "value":i.key, "emoji":{"name":i.emoji}, "description":i.description
                     })
                 })
                 .collect();
             let mut menu = select("shop:item", options);
             menu["placeholder"] = json!("¿Qué quieres comprar?");
+            let mut rows = vec![row(vec![menu])];
+            if state.config.economy.pot_guild(g) {
+                rows.push(row(vec![pot::open_button()]));
+            }
             return Ok(Out::embed(titled(
-                &format!("🛒 Tienda de {NAME}"),
+                &format!("🛒 Tienda de {}", coin.name),
                 &format!("{lines}\n\n{have}"),
             ))
-            .components(vec![row(vec![menu])]));
+            .components(rows));
         };
+        let cost = price(i.price, sale, false);
         let mut chars = i.description.chars();
         let mut text = format!(
             "{}{}.",
@@ -406,23 +531,42 @@ impl Shop {
             rows.push(row(vec![picker]));
         }
         text.push_str(&format!("\n\n{have}"));
-        if balance < i.price {
+        if balance < cost {
             text.push_str(&format!(
                 " · te faltan {}",
-                points(i.price.saturating_sub(balance))
+                points(cost.saturating_sub(balance))
             ))
         }
         let mut buy = button(
             &format!("shop:buy:{}", i.key),
-            &format!("Comprar · {}", points(i.price)),
+            &format!("Comprar · {}", points(cost)),
             3,
         );
-        buy["disabled"] = json!(balance < i.price || i.target() && self.person.is_none());
-        rows.push(row(vec![buy, button("shop:back", "Volver", 2)]));
+        buy["disabled"] = json!(balance < cost || i.target() && self.person.is_none());
+        let mut buttons = vec![buy];
+        if i.target() {
+            let half = price(i.price, sale, true);
+            let mut roll = button(
+                &format!("shop:roll:{}", i.key),
+                &format!("Ruleta · {}", points(half)),
+                1,
+            );
+            roll["emoji"] = json!({"name":"🎲"});
+            roll["disabled"] = json!(balance < half || self.person.is_none());
+            buttons.push(roll);
+        }
+        buttons.push(button("shop:back", "Volver", 2));
+        rows.push(row(buttons));
         Ok(Out::embed(titled(&format!("{} {}", i.emoji, i.name), &text)).components(rows))
     }
 
-    async fn purchase(&mut self, c: &Context, original: &Context, title: String) -> Result {
+    async fn purchase(
+        &mut self,
+        c: &Context,
+        original: &Context,
+        title: String,
+        roulette: bool,
+    ) -> Result {
         let Some(i) = self.item else {
             return c.defer(false).await;
         };
@@ -442,7 +586,9 @@ impl Shop {
                     .bot
                     .bot_permissions(g, original.channel_id())
                     .contains(Permissions::MANAGE_MESSAGES | Permissions::MANAGE_WEBHOOKS),
-            money: coin(&original.bot, g).text,
+            coin: coin(&original.bot, g),
+            roulette,
+            payment: Payment::Coins,
         };
         let mut result = blocking(original, move |s| order.buy(s)).await?;
         if !result.charged {
@@ -463,6 +609,7 @@ impl Shop {
         } else {
             let _ = c.defer(false).await;
         }
+        // La tienda es privada; la compra se anuncia en el canal.
         if original
             .channel_send(original.channel_id(), Out::embed(result.embed))
             .await
@@ -520,9 +667,17 @@ async fn click(c: Context, original: Context, model: Arc<Mutex<Shop>>) -> Result
         }
         "shop:back" => next.clear(),
         key => {
+            let (roulette, key) = match (
+                key.strip_prefix("shop:buy:"),
+                key.strip_prefix("shop:roll:"),
+            ) {
+                (Some(k), _) => (false, k),
+                (_, Some(k)) => (true, k),
+                _ => return c.defer(false).await,
+            };
             let Some(i) = next
                 .item
-                .filter(|i| key.strip_prefix("shop:buy:") == Some(i.key))
+                .filter(|i| i.key == key && (!roulette || i.target()))
             else {
                 return c.defer(false).await;
             };
@@ -556,7 +711,8 @@ async fn click(c: Context, original: Context, model: Arc<Mutex<Shop>>) -> Result
                                     return submit.defer(false).await;
                                 }
                                 let text = submit.input("text").unwrap_or_default().to_owned();
-                                if let Err(e) = shop.purchase(&submit, &original, text).await {
+                                if let Err(e) = shop.purchase(&submit, &original, text, false).await
+                                {
                                     return shop_error(submit, e).await;
                                 }
                                 Ok(())
@@ -572,7 +728,7 @@ async fn click(c: Context, original: Context, model: Arc<Mutex<Shop>>) -> Result
             {
                 return c.defer(false).await;
             }
-            return guard.purchase(&c, &original, String::new()).await;
+            return guard.purchase(&c, &original, String::new(), roulette).await;
         }
     }
     c.update(next.render(&original)?).await?;
@@ -580,25 +736,90 @@ async fn click(c: Context, original: Context, model: Arc<Mutex<Shop>>) -> Result
     Ok(())
 }
 
-pub(crate) async fn shop(ctx: Context) -> Result {
+/// Usa un lock ganado en una caja: un uwulock de 10 minutos con las mismas
+/// reglas que comprarlo (escudos, admins, permisos). Devuelve (gastado, embed).
+pub(crate) async fn box_lock(c: &Context, person: u64, bot_account: bool) -> Result<(bool, Value)> {
+    let g = guild(c)?;
+    let order = Order {
+        guild: g,
+        buyer: c.user_id(),
+        item: item("uwu").ok_or(Error::Input)?,
+        person: Person {
+            id: person,
+            bot: bot_account,
+        },
+        title: String::new(),
+        available: c.bot.try_state::<Arc<dyn Sealer>>().is_some(),
+        allowed: c
+            .bot
+            .bot_permissions(g, c.channel_id())
+            .contains(Permissions::MANAGE_MESSAGES | Permissions::MANAGE_WEBHOOKS),
+        coin: coin(&c.bot, g),
+        roulette: false,
+        payment: Payment::BoxLock,
+    };
+    let r = blocking(c, move |s| order.buy(s)).await?;
+    Ok((r.charged, r.embed))
+}
+
+/// El botón que deja ,tienda en el canal. Cada clic abre una tienda privada.
+fn open_button() -> Value {
+    let mut b = button("shop:open", "Abrir tienda", 1);
+    b["emoji"] = json!({"name":"🛒"});
+    b
+}
+
+/// Abre la tienda solo para quien pulsa o usa /tienda.
+async fn open_private(ctx: Context) -> Result {
+    guild(&ctx)?;
     let model = Arc::new(Mutex::new(Shop::default()));
     let out = model.lock().await.render(&ctx)?;
-    let cmd = code(&format!("{}tienda", ctx.bot.prefix()));
-    let mut view = menu(
-        &ctx,
-        format!("Esta tienda la abrió otra persona. Abre la tuya con {cmd}."),
-    )
-    .on_error(shop_error);
+    let message = ctx.send(out.ephemeral()).await?;
+    let mid = id(&message["id"]).ok_or(Error::Http(0, 0))?;
+    // Un mensaje efímero solo se edita con la interacción que lo creó.
+    let expiring = ctx.clone();
+    let mut view = crate::private_view(&ctx)
+        .on_timeout(move |_, _| {
+            let c = expiring.clone();
+            async move {
+                c.edit_original(Out::default().components(vec![])).await?;
+                Ok(())
+            }
+        })
+        .on_error(shop_error);
     for key in ["shop:item", "shop:person", "shop:back"]
         .map(str::to_owned)
         .into_iter()
         .chain(ITEMS.iter().map(|i| format!("shop:buy:{}", i.key)))
+        .chain(
+            ITEMS
+                .iter()
+                .filter(|i| i.target())
+                .map(|i| format!("shop:roll:{}", i.key)),
+        )
     {
         let original = ctx.clone();
         let model = model.clone();
         view = view.item(&key, move |c| click(c, original.clone(), model.clone()));
     }
-    reply_view(&ctx, out, view).await
+    if app(&ctx)?.config.economy.pot_guild(guild(&ctx)?) {
+        view = view.item("pot:open", pot::open);
+    }
+    ctx.bot.attach(mid, view);
+    Ok(())
+}
+
+pub(crate) fn install(b: &mut tagbot_discord::Builder) -> Result {
+    b.dynamic_item("shop:open", View::persistent(open_private))
+}
+
+pub(crate) async fn shop(ctx: Context) -> Result {
+    if ctx.is_interaction() {
+        return open_private(ctx).await;
+    }
+    ctx.reply(Out::default().components(vec![row(vec![open_button()])]))
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

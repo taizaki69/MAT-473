@@ -19,6 +19,7 @@ chrono-tz.workspace = true
 parking_lot.workspace = true
 unicode-normalization.workspace = true
 unicode-general-category = "1.1"
+getrandom = { version = "0.4", features = ["std"] }
 
 [dev-dependencies]
 futures.workspace = true

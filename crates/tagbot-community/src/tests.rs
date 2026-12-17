@@ -18,7 +18,7 @@ pub(crate) const G: u64 = 200;
 pub(crate) const U: u64 = 42;
 pub(crate) const V: u64 = 555000111222333444;
 pub(crate) const OWNER: u64 = 100000000000000002;
-const CLICK: &str = "INTERACTION_CREATE";
+pub(crate) const CLICK: &str = "INTERACTION_CREATE";
 pub(crate) fn golden() -> &'static Value {
     static DATA: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../tests/golden/python.json")).unwrap()
@@ -54,7 +54,7 @@ impl Fixture {
         config.images.user_daily_limit = 20;
         Self::with(config, false).await
     }
-    async fn with(config: Config, catalog: bool) -> anyhow::Result<Self> {
+    pub(crate) async fn with(config: Config, catalog: bool) -> anyhow::Result<Self> {
         let s = App::memory(config)?;
         let mut b = s.builder();
         install(&mut b, &s)?;
@@ -98,17 +98,24 @@ impl Fixture {
         assert_eq!(calls.len(), 1, "{calls:?}");
         calls[0].data().clone()
     }
+    /// /tienda: la tienda privada, en el mensaje 10001 si es lo primero que se envía.
+    pub async fn shop(&self) -> Value {
+        self.bot.dispatch(CLICK, slash("tienda", vec![])).await;
+        let out = self.one();
+        assert_eq!(out["flags"], 64, "{out}");
+        out
+    }
     pub async fn command(&self, text: &str) -> Value {
         self.say(text).await;
         self.one()["embeds"][0].clone()
     }
-    async fn interact(&self, m: Value) -> Call {
+    pub(crate) async fn interact(&self, m: Value) -> Call {
         self.bot.dispatch(CLICK, m).await;
         let mut calls = self.rest.take();
         assert_eq!(calls.len(), 1, "{calls:?}");
         calls.remove(0)
     }
-    async fn update(&self, m: Value) -> Value {
+    pub(crate) async fn update(&self, m: Value) -> Value {
         let call = self.interact(m).await;
         assert_eq!(call.body["type"], 7, "{call:?}");
         call.data().clone()
@@ -129,13 +136,13 @@ impl Fixture {
     }
 }
 
-fn choose(key: &str, value: &str) -> Value {
+pub(crate) fn choose(key: &str, value: &str) -> Value {
     let mut c = click(10001, key);
     c["data"]["values"] = json!([value]);
     c["data"]["component_type"] = json!(3);
     c
 }
-fn person(uid: u64) -> Value {
+pub(crate) fn person(uid: u64) -> Value {
     let mut c = choose("shop:person", &uid.to_string());
     c["data"]["component_type"] = json!(5);
     c["data"]["resolved"] = json!({"users":{uid.to_string():user(uid,"Pepe")}});
@@ -155,7 +162,7 @@ fn stranger(key: &str) -> Value {
     c["member"]["user"] = user(17, "Luz");
     c
 }
-fn desc(v: &Value) -> &str {
+pub(crate) fn desc(v: &Value) -> &str {
     v["embeds"][0]["description"].as_str().unwrap()
 }
 #[tokio::test]
@@ -191,14 +198,18 @@ async fn test_points_use_the_server_emoji() -> anyhow::Result<()> {
     let mut g = guild(G);
     g["emojis"] = json!([{"id":"5","name":"tegcoin","available":true}]);
     f.bot.dispatch("GUILD_CREATE", g).await;
-    for text in [",perfil", ",tienda"] {
-        assert!(
-            f.command(text).await["description"]
-                .as_str()
-                .unwrap()
-                .contains("<:tegcoin:5>")
-        );
-    }
+    assert!(
+        f.command(",perfil").await["description"]
+            .as_str()
+            .unwrap()
+            .contains("<:tegcoin:5>")
+    );
+    assert!(
+        f.shop().await["embeds"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("<:tegcoin:5>")
+    );
     f.say(",top puntos").await;
     let out = f.one();
     assert_eq!(out["embeds"][0]["title"], "<:tegcoin:5> TEGCpoints");
@@ -233,8 +244,7 @@ async fn test_points_use_the_server_emoji() -> anyhow::Result<()> {
 async fn test_shop_lists_everything() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 700, "inicio")?;
-    f.say(",tienda").await;
-    let out = f.one();
+    let out = f.shop().await;
     assert_eq!(
         out["components"][0]["components"][0]["options"]
             .as_array()
@@ -258,7 +268,7 @@ async fn test_shop_lists_everything() -> anyhow::Result<()> {
 async fn test_the_shop_menu_buys_a_lock_once_even_with_a_double_click() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 2000, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     let out = f.update(choose("shop:item", "uwu")).await;
     assert_eq!(out["components"][1]["components"][0]["disabled"], true);
     let out = f.update(person(V)).await;
@@ -287,7 +297,7 @@ async fn test_the_shop_menu_buys_a_lock_once_even_with_a_double_click() -> anyho
 async fn test_the_shop_refuses_quietly_and_belongs_to_whoever_opened_it() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 700, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     let out = f.update(choose("shop:item", "titulo")).await;
     assert!(desc(&out).contains("te faltan 800"));
     assert_eq!(out["components"][0]["components"][0]["disabled"], true);
@@ -303,7 +313,7 @@ async fn test_the_shop_refuses_quietly_and_belongs_to_whoever_opened_it() -> any
 async fn test_the_title_is_written_in_a_modal() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 2000, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     f.update(choose("shop:item", "titulo")).await;
     let modal = f.interact(click(10001, "shop:buy:titulo")).await;
     assert_eq!(modal.data()["title"], "Tu título");
@@ -321,7 +331,7 @@ async fn test_the_title_is_written_in_a_modal() -> anyhow::Result<()> {
 async fn old_modal_cannot_buy_new_selection() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 2000, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     f.update(choose("shop:item", "titulo")).await;
     let modal = f.interact(click(10001, "shop:buy:titulo")).await;
     f.update(click(10001, "shop:back")).await;
@@ -733,7 +743,7 @@ async fn usage_changes_at_utc_midnight() -> anyhow::Result<()> {
 async fn failed_shop_refresh_never_repeats_a_committed_purchase() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 2000, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     f.update(choose("shop:item", "escudo")).await;
     f.rest.reply(
         "interactions/101/test/callback?with_response=true",
@@ -756,7 +766,7 @@ async fn failed_shop_refresh_never_repeats_a_committed_purchase() -> anyhow::Res
 async fn expired_shop_rejects_pending_title_modal() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 2000, "inicio")?;
-    f.command(",tienda").await;
+    f.shop().await;
     f.update(choose("shop:item", "titulo")).await;
     let modal = f.interact(click(10001, "shop:buy:titulo")).await;
     tokio::time::advance(std::time::Duration::from_secs(301)).await;
@@ -773,8 +783,8 @@ async fn expired_shop_rejects_pending_title_modal() -> anyhow::Result<()> {
 async fn two_independent_shops_cannot_spend_one_balance_twice() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     f.s.store.tegc_add(G, U, 750, "inicio")?;
-    f.command(",tienda").await;
-    f.command(",tienda").await;
+    f.shop().await;
+    f.shop().await;
     for mid in [10001, 10002] {
         let mut c = choose("shop:item", "escudo");
         c["message"]["id"] = json!(mid.to_string());

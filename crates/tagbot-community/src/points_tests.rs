@@ -78,7 +78,12 @@ fn python_goal_awards_and_announcements() -> anyhow::Result<()> {
         assert_eq!(p.streak, c[4]);
         assert_eq!(p.balance, c[5]);
         assert_eq!(p.freezes, c[6]);
-        assert_eq!(json!(award.announcement(u, "🪙")), c[7]);
+        let coin = Coin {
+            text: "🪙".into(),
+            emoji: json!({"name":"🪙"}),
+            name: "TEGCpoints".into(),
+        };
+        assert_eq!(json!(award.announcement(u, &coin)), c[7]);
     }
     Ok(())
 }

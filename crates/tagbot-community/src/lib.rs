@@ -1,9 +1,14 @@
 //! Puntos, tienda, rankings, ajustes y ayuda de points.py, shop.py, ranking.py, settings.py y help.py.
+mod event;
 mod help;
 mod points;
+mod pot;
+mod random;
 mod ranking;
 mod settings;
 mod shop;
+mod starboard;
+mod tokens;
 
 use points::space;
 use std::sync::Arc;
@@ -16,6 +21,10 @@ use tagbot_discord::{
 pub fn install(b: &mut Builder, state: &Arc<App>) -> Result {
     points::install(b, state)?;
     b.command(Command::port("tienda", shop::shop)?);
+    shop::install(b)?;
+    pot::install(b, state)?;
+    starboard::install(b, state)?;
+    event::install(b, state)?;
     b.command(Command::port("top", ranking::top)?);
     b.command(Command::port("ajustes", settings::settings)?);
     b.command(Command::port("uso", settings::usage)?);
@@ -75,6 +84,20 @@ fn menu(ctx: &Context, refusal: String) -> View {
         })
 }
 
+/// Vista de un mensaje efímero. Discord ya solo se lo enseña a quien lo abrió;
+/// la comprobación es por si llega un clic de otra persona de todos modos.
+fn private_view(ctx: &Context) -> View {
+    let owner = ctx.user_id();
+    View::new(views::OWNED_TIMEOUT).interaction_check(move |c| async move {
+        if c.user_id() == owner {
+            return Ok(true);
+        }
+        c.send_ephemeral(messages::notice("Esto es de otra persona."))
+            .await;
+        Ok(false)
+    })
+}
+
 // Los envíos de formularios no pasan por el cerrojo del mensaje. Compartir uno
 // entre ambos y confirmar solo los clics que tendrían que esperar.
 async fn acquire<'a, T>(
@@ -90,5 +113,7 @@ async fn acquire<'a, T>(
     }
 }
 
+#[cfg(test)]
+mod economy_tests;
 #[cfg(test)]
 mod tests;

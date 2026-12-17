@@ -224,6 +224,17 @@
     "integration_types": null
   },
   {
+    "name": "tienda",
+    "description": "Abre la tienda solo para ti",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": false,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
     "name": "about",
     "description": "Información y estado del bot",
     "type": 1,

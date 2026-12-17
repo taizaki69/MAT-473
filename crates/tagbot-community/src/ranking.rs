@@ -1,7 +1,7 @@
 //! Rankings y paginación de tagbot/ranking.py.
 use crate::{
     arg, blocking, guild, menu,
-    points::{NAME, coin, live_streak, points, today},
+    points::{coin, live_streak, points, today},
     reply_view, space, titled,
 };
 use parking_lot::Mutex;
@@ -35,7 +35,7 @@ const BOARDS: &[Board] = &[
     Board {
         key: "puntos",
         emoji: "",
-        title: NAME,
+        title: "TEGCpoints",
         empty: "Nadie tiene TEGCpoints todavía.",
         words: &["tp", "points"],
     },
@@ -79,6 +79,12 @@ fn rows(state: &App, g: u64, key: &str, nsfw: bool) -> StoreResult<Vec<String>> 
     Ok(match key {
         "rachas" | "puntos" => {
             let day = today();
+            // La persona de la semana del bote lleva una estrella en los dos rankings.
+            let pot = store.pot(g)?;
+            let star = pot
+                .star_id
+                .filter(|_| pot.star_until > crate::points::timestamp(chrono::Utc::now()));
+            let mark = |u: u64| if star == Some(u) { " 🌟" } else { "" };
             let mut found = vec![];
             for p in store.tegc_all(g)? {
                 let score = if key == "rachas" {
@@ -95,11 +101,12 @@ fn rows(state: &App, g: u64, key: &str, nsfw: bool) -> StoreResult<Vec<String>> 
                 .into_iter()
                 .map(|(score, p)| {
                     if key == "puntos" {
-                        return format!("<@{}> · {}", p.user_id, points(score));
+                        return format!("<@{}>{} · {}", p.user_id, mark(p.user_id), points(score));
                     }
                     let mut line = format!(
-                        "<@{}> · {score} día{}",
+                        "<@{}>{} · {score} día{}",
                         p.user_id,
+                        mark(p.user_id),
                         if score == 1 { "" } else { "s" }
                     );
                     if !p.title.is_empty() {
@@ -169,7 +176,8 @@ impl Top {
         let money = coin(&ctx.bot, guild(ctx)?);
         let mut menu=select("top:board",boards(app(ctx)?).map(|b|{
             let icon=if b.key=="puntos"{money.emoji.clone()}else{json!({"name":b.emoji})};
-            json!({"label":b.title,"value":b.key,"emoji":icon,"default":b.key==self.board.key})
+            let label=if b.key=="puntos"{money.name.as_str()}else{b.title};
+            json!({"label":label,"value":b.key,"emoji":icon,"default":b.key==self.board.key})
         }).collect());
         menu["placeholder"] = json!("Elige un ranking…");
         let mut controls = vec![row(vec![menu])];
@@ -187,13 +195,18 @@ impl Top {
         } else {
             self.board.emoji
         };
+        // El ranking de puntos lleva el nombre de la moneda de este servidor.
+        let (title, empty) = if self.board.key == "puntos" {
+            (
+                money.name.clone(),
+                format!("Nadie tiene {} todavía.", money.name),
+            )
+        } else {
+            (self.board.title.to_owned(), self.board.empty.to_owned())
+        };
         let mut embed = titled(
-            &format!("{icon} {}", self.board.title),
-            if text.is_empty() {
-                self.board.empty
-            } else {
-                &text
-            },
+            &format!("{icon} {title}"),
+            if text.is_empty() { &empty } else { &text },
         );
         if self.pages() > 1 {
             embed["footer"] = json!({"text":format!("Página {}/{}",self.page+1,self.pages())});
