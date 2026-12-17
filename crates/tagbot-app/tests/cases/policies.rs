@@ -46,6 +46,54 @@ fn test_values_are_read_and_cleaned() {
     assert_eq!(c.agent.bot_name, "Gato");
     assert_eq!(c.web.guild_id, c.guild_id);
 }
+#[test]
+fn economy_is_off_by_default_and_read_per_server() {
+    let c = load_config(&Env::new()).unwrap();
+    assert_eq!(c.economy, Economy::default());
+    assert_eq!(c.economy.currency(1).name, "TEGCpoints");
+    let c = load_config(&Env::from_pairs([
+        ("POINTS_CURRENCIES", "200:ELIZApoints:oksi; 201:Gatos:gato"),
+        ("STARBOARD_BOT_IDS", "777"),
+        ("STARBOARD_CHANNEL_IDS", "900,901"),
+        ("POT_GUILD_ID", "201"),
+        ("POT_CHANNEL_ID", "902"),
+        ("TOKEN_GUILD_IDS", "201"),
+        ("TOKEN_EVENT_GUILD_ID", "200"),
+        ("TOKEN_EVENT_CHANNEL_ID", "903"),
+        ("TOKEN_EVENT_START", "2026-12-17T12:00:00-05:00"),
+        ("TOKEN_EVENT_END", "2026-12-31T23:59:59-05:00"),
+    ]))
+    .unwrap();
+    let e = &c.economy;
+    assert_eq!(
+        (&*e.currency(200).name, &*e.currency(200).emoji),
+        ("ELIZApoints", "oksi")
+    );
+    assert_eq!(e.currency(202), Currency::default());
+    assert!(e.starboard_bots.contains(&777) && e.starboard_channels.len() == 2);
+    assert!(e.pot_guild(201) && !e.pot_guild(200));
+    assert!(e.tokens_in(201) && !e.tokens_in(200));
+    let ev = e.event_in(200).unwrap();
+    assert_eq!(ev.end.to_rfc3339(), "2027-01-01T04:59:59+00:00");
+    for (key, value) in [
+        ("POINTS_CURRENCIES", "200:ELIZA points:oksi"),
+        ("POINTS_CURRENCIES", "200:ELIZApoints"),
+        ("POT_GUILD_ID", "201"),
+        ("TOKEN_EVENT_GUILD_ID", "200"),
+    ] {
+        assert!(
+            load_config(&Env::from_pairs([(key, value)])).is_err(),
+            "{key}={value}"
+        );
+    }
+    let backwards = load_config(&Env::from_pairs([
+        ("TOKEN_EVENT_GUILD_ID", "200"),
+        ("TOKEN_EVENT_CHANNEL_ID", "903"),
+        ("TOKEN_EVENT_START", "2026-12-31T00:00:00Z"),
+        ("TOKEN_EVENT_END", "2026-12-17T00:00:00Z"),
+    ]));
+    assert!(backwards.err().unwrap().0.contains("antes"));
+}
 fn bad(key: &str, value: &str) {
     assert!(
         load_config(&Env::from_pairs([(key, value)]))

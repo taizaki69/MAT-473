@@ -8,7 +8,7 @@ pub mod services;
 pub mod util;
 pub mod views;
 use chrono::{DateTime, Utc};
-pub use config::{Config, load_config};
+pub use config::{Config, Currency, Economy, TokenEvent, load_config};
 pub use locks::{LOCKED, Lock, LockChange, LockIndex};
 pub use policy::{DEFAULT_GOAL, ImageReservation, parse_goal};
 pub use presentation::{display_name, message_options};

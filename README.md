@@ -114,6 +114,11 @@ todo se configura en `.env` y [`.env.example`](.env.example) explica cada variab
 | `CHAT_BOT_NAME`, `CHAT_SERVER_NAME`, `CHAT_LORE`, `CHAT_PERSONA` | la personalidad. por defecto es un gato de la Kert House, cambialo |
 | `GUESS_USER_ID`, `GUESS_NAME` | de quien son los tags de `,guess` (`off` lo apaga) |
 | `WEB`, `WEB_URL`, `WEB_GUILD_ID` | la web. viene apagada |
+| `POINTS_CURRENCIES` | otro nombre y emoji para los puntos en un server (`server:Nombre:emoji`) |
+| `STARBOARD_BOT_IDS`, `STARBOARD_CHANNEL_IDS` | pagar 100 a quien llega al starboard de otro bot |
+| `POT_GUILD_ID`, `POT_CHANNEL_ID` | KHCOIN, el bote comun, y el canal donde se vota |
+| `TOKEN_GUILD_IDS` | donde salen tokens (cajas con premio) |
+| `TOKEN_EVENT_*` | el evento del token: boletos y sorteo al final. ver `.env.example` |
 
 ## Anatomia
 
