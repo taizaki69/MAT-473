@@ -164,6 +164,19 @@ fn run(store: &Store, op: &str, mut args: Value, tmp: &Path) -> StoreResult<Valu
     })
 }
 
+const RUST_ONLY: [&str; 10] = [
+    "pot",
+    "pot_log",
+    "pot_proposals",
+    "pot_votes",
+    "tegc_lost",
+    "starboard_rewards",
+    "tokens",
+    "event_tickets",
+    "event_invites",
+    "event_draws",
+];
+
 fn snapshot(store: &Store) -> Value {
     let db = store.db();
     let db = db.lock();
@@ -187,9 +200,19 @@ fn snapshot(store: &Store) -> Value {
         }
         Value::Array(data)
     };
-    let mut out =
-        json!({"schema":query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name")});
-    let tables = query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name");
+    // Las tablas de la economía nueva (bote, starboard, tokens, evento) no existen en
+    // Python. Se dejan fuera de la comparación; todas las de Python siguen exactas.
+    let own = RUST_ONLY
+        .iter()
+        .map(|t| format!("'{t}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut out = json!({"schema":query(&format!(
+        "SELECT type,name,sql FROM sqlite_master WHERE tbl_name NOT IN ({own}) ORDER BY type,name"
+    ))});
+    let tables = query(&format!(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ({own}) ORDER BY name"
+    ));
     for row in tables.as_array().unwrap() {
         let table = row[0].as_str().unwrap();
         out[table] = query(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"));

@@ -2,7 +2,7 @@
 use super::Row;
 use serde::Serialize;
 
-fn snowflake(row: &Row, index: usize) -> rusqlite::Result<u64> {
+pub(super) fn snowflake(row: &Row, index: usize) -> rusqlite::Result<u64> {
     row.get_ref(index)?
         .as_str()
         .map_err(|e| {
@@ -20,6 +20,13 @@ fn snowflake(row: &Row, index: usize) -> rusqlite::Result<u64> {
                 Box::new(e),
             )
         })
+}
+
+fn maybe_snowflake(row: &Row, index: usize) -> rusqlite::Result<Option<u64>> {
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        _ => snowflake(row, index).map(Some),
+    }
 }
 
 // Las consultas enumeran las columnas en el mismo orden que las filas.
@@ -196,3 +203,28 @@ pub struct Ranking {
     pub score: i64,
     pub note: String,
 }
+row! { Pot {
+    balance: i64 = |r: &Row| r.get(0),
+    sale_until: f64 = |r: &Row| r.get(1),
+    star_id: Option<u64> = |r: &Row| maybe_snowflake(r, 2),
+    star_until: f64 = |r: &Row| r.get(3),
+}}
+row! { Proposal {
+    id: i64 = |r: &Row| r.get(0),
+    guild_id: u64 = |r: &Row| snowflake(r, 1),
+    item: String = |r: &Row| r.get(2),
+    target_id: Option<u64> = |r: &Row| maybe_snowflake(r, 3),
+    proposer: u64 = |r: &Row| snowflake(r, 4),
+    price: i64 = |r: &Row| r.get(5),
+    channel_id: Option<u64> = |r: &Row| maybe_snowflake(r, 6),
+    message_id: Option<u64> = |r: &Row| maybe_snowflake(r, 7),
+    closes: f64 = |r: &Row| r.get(8),
+    status: String = |r: &Row| r.get(9),
+}}
+row! { Draw {
+    winner_id: Option<u64> = |r: &Row| maybe_snowflake(r, 0),
+    tickets: i64 = |r: &Row| r.get(1),
+    total: i64 = |r: &Row| r.get(2),
+    excluded: String = |r: &Row| r.get(3),
+    drawn: Option<String> = |r: &Row| r.get(4),
+}}

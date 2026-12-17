@@ -202,6 +202,98 @@
                 reason TEXT NOT NULL,
                 created TEXT NOT NULL
             );
+            -- Bote común (KHCOIN) de cada servidor y lo que se compró con él.
+            -- sale_until y star_until son segundos Unix, como boost_until.
+            CREATE TABLE IF NOT EXISTS pot (
+                guild_id TEXT PRIMARY KEY,
+                balance INTEGER NOT NULL DEFAULT 0,
+                sale_until REAL NOT NULL DEFAULT 0,
+                star_id TEXT,
+                star_until REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS pot_log (
+                id INTEGER PRIMARY KEY,
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                delta INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                created TEXT NOT NULL
+            );
+            -- Propuestas de compra del bote y sus votos (status: open, passed, failed, poor).
+            CREATE TABLE IF NOT EXISTS pot_proposals (
+                id INTEGER PRIMARY KEY,
+                guild_id TEXT NOT NULL,
+                item TEXT NOT NULL,
+                target_id TEXT,
+                proposer TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                channel_id TEXT,
+                message_id TEXT,
+                created TEXT NOT NULL,
+                closes REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open'
+            );
+            CREATE INDEX IF NOT EXISTS pot_proposals_open ON pot_proposals(status, closes);
+            CREATE TABLE IF NOT EXISTS pot_votes (
+                proposal_id INTEGER NOT NULL REFERENCES pot_proposals(id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL,
+                value INTEGER NOT NULL,
+                PRIMARY KEY (proposal_id, user_id)
+            );
+            -- La última racha rota de cada persona, para «racha salvada».
+            CREATE TABLE IF NOT EXISTS tegc_lost (
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                streak INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                PRIMARY KEY (guild_id, user_id)
+            );
+            -- Mensajes que llegaron al starboard y ya se pagaron.
+            CREATE TABLE IF NOT EXISTS starboard_rewards (
+                guild_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                created TEXT NOT NULL,
+                PRIMARY KEY (guild_id, message_id)
+            );
+            CREATE INDEX IF NOT EXISTS starboard_rewards_user
+                ON starboard_rewards(guild_id, user_id, created);
+            -- Tokens sin abrir y locks ganados en una caja que aún no se han usado.
+            CREATE TABLE IF NOT EXISTS tokens (
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                opened INTEGER NOT NULL DEFAULT 0,
+                locks INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id)
+            );
+            -- Evento del token: boletos por día (mensajes) y por invitación acreditada.
+            CREATE TABLE IF NOT EXISTS event_tickets (
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                messages INTEGER NOT NULL DEFAULT 0,
+                invites INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id, day)
+            );
+            -- Quién invitó a quién. Una persona solo cuenta una vez aunque vuelva a entrar.
+            CREATE TABLE IF NOT EXISTS event_invites (
+                guild_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                inviter_id TEXT NOT NULL,
+                joined TEXT NOT NULL,
+                credited TEXT,
+                PRIMARY KEY (guild_id, user_id)
+            );
+            -- El sorteo: ganador vigente y quienes quedaron fuera al verificar.
+            CREATE TABLE IF NOT EXISTS event_draws (
+                guild_id TEXT PRIMARY KEY,
+                winner_id TEXT,
+                tickets INTEGER NOT NULL DEFAULT 0,
+                total INTEGER NOT NULL DEFAULT 0,
+                excluded TEXT NOT NULL DEFAULT '',
+                drawn TEXT
+            );
             -- Respuestas de ,agent (responder a una sigue la conversación con el agente).
             CREATE TABLE IF NOT EXISTS agent_messages (
                 message_id TEXT PRIMARY KEY,

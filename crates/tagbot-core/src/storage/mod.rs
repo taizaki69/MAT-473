@@ -1,5 +1,6 @@
 //! Port de tagbot/storage.py. Un escritor compartido y transacciones síncronas cortas.
 mod activity;
+mod economy;
 mod points;
 mod rows;
 mod tags;
