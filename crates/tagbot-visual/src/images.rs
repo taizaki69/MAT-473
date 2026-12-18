@@ -128,6 +128,23 @@ async fn download(ctx: &Context, sources: Vec<Source>) -> Result<Vec<SourceImage
     .await
 }
 
+fn is_image_attachment(a: &Value, edit: bool) -> bool {
+    let kind = text(&a["content_type"]);
+    // Discord puede omitir el tipo incluso en el adjunto del propio comando.
+    // download comprueba el formato real antes de enviarlo al proveedor.
+    kind.starts_with("image/")
+        || (edit
+            && (kind.is_empty() || kind == "application/octet-stream")
+            && text(&a["filename"])
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp"
+                    )
+                }))
+}
+
 async fn collect<'a>(
     ctx: &Context,
     command: &str,
@@ -141,7 +158,7 @@ async fn collect<'a>(
     };
     let mut urls: Vec<_> = list(&ctx.raw["attachments"])
         .iter()
-        .filter(|a| text(&a["content_type"]).starts_with("image/"))
+        .filter(|a| is_image_attachment(a, edit))
         .filter_map(|a| a["url"].as_str().map(str::to_owned))
         .collect();
     let mut rest = input.trim();
@@ -263,6 +280,10 @@ impl Provider {
                     } else {
                         let prompt = if matches!(caller, Caller::Command("mashup")) {
                             format!("{MASHUP_PROMPT} {prompt}").trim_end().to_owned()
+                        } else if matches!(caller, Caller::Command("edit"))
+                            && images.len() > 1 && reference_id(ctx).is_some()
+                        {
+                            format!("Si la petición indica que un personaje u objeto de la segunda imagen o de otra referencia debe aparecer en la escena, intégralo de forma visible en la primera imagen. Aplica los cambios colectivos también a los sujetos añadidos. {EDIT_PROMPT} {prompt}")
                         } else {
                             format!("{EDIT_PROMPT} {prompt}")
                         };

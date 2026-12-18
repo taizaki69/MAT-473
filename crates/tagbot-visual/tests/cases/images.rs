@@ -543,6 +543,23 @@ async fn test_edit_empty_reply_does_not_pick_an_unrelated_photo() {
     assert!(b.http.urls().is_empty());
 }
 #[tokio::test]
+async fn test_edit_reply_includes_attached_character_without_content_type() {
+    let mut b = Fixture::new().await;
+    let mut msg = reply(
+        ",edit que esté este personaje con todos",
+        attached("", URL, "image/png"),
+    );
+    let extra = "https://x.org/personaje.webp";
+    msg["attachments"] = json!([{"url":extra,"filename":"personaje.WEBP"}]);
+    b.send(msg).await;
+    let req = b.next();
+    assert_eq!(b.http.urls(), [URL, extra]);
+    assert_eq!(req.files.len(), 2);
+    let prompt = req.body["prompt"].as_str().unwrap();
+    assert!(prompt.contains("segunda imagen"));
+    assert!(prompt.ends_with("que esté este personaje con todos"));
+}
+#[tokio::test]
 async fn test_edit_reply_is_primary_with_extra_sources() {
     let b = Fixture::new().await;
     let mut msg = reply(",edit 🍓 cambia el fondo", attached("", URL, ""));
