@@ -2,7 +2,7 @@
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{Method as HttpMethod, Uri},
     response::{IntoResponse, Response},
 };
@@ -81,6 +81,8 @@ async fn respond(
         "/v1/agents" => json!({"id":"agent_1"}),
         "/v1/environments" => json!({"id":"env_1"}),
         "/v1/agents/environments/templates" => json!({"id":"envtmpl_1"}),
+        "/v1/agents/environments/env_1" => json!({"status":"connected"}),
+        "/v1/agents/environments/env_1/files" => json!({"path":"x"}),
         "/v1/sessions" if f.fail => {
             return (
                 axum::http::StatusCode::FORBIDDEN,
@@ -126,6 +128,24 @@ async fn respond(
                 .body(Body::from_stream(stream))
                 .unwrap();
         }
+        // OpenAI rechaza el mensaje entero si una imagen pasa de su máximo.
+        _ if path.ends_with("/events")
+            && body["events"][0]["input"][0]["content"]
+                .as_array()
+                .is_some_and(|parts| {
+                    parts.iter().any(|p| {
+                        p["image_url"]
+                            .as_str()
+                            .is_some_and(|url| url.len() > 1_048_576)
+                    })
+                }) =>
+        {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"code":"string_above_max_length"}})),
+            )
+                .into_response();
+        }
         _ if path.ends_with("/events") => {
             if body["events"][0]["type"] == "agent.session.input.message" {
                 f.turns.fetch_add(1, Ordering::SeqCst);
@@ -165,7 +185,12 @@ impl TagHttp for Cdn {
     ) -> BoxFuture<'a, tagbot_core::Result<Download>> {
         Box::pin(async move {
             Ok(Download::new(
-                if url == "image" { "P" } else { "a,b" },
+                match url {
+                    "image" => "P".to_owned(),
+                    "fits" => "P".repeat(786_414),
+                    "large" => "P".repeat(786_415),
+                    _ => "a,b".to_owned(),
+                },
                 url,
                 200,
                 "",
@@ -194,7 +219,10 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let fake = Arc::new(fake);
-        let router = Router::new().fallback(respond).with_state(fake.clone());
+        let router = Router::new()
+            .fallback(respond)
+            .layer(DefaultBodyLimit::disable())
+            .with_state(fake.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mut config = Config {
             ai_admins: [OWNER].into(),

@@ -14,7 +14,6 @@ use tagbot_discord::{Context, Error, Result, Value, id, json};
 use tagbot_net::{Download, FetchOptions};
 
 const MAX_UPLOAD: usize = 25_000_000;
-const MAX_INLINE_IMAGE: u64 = 3_500_000;
 const MAX_ATTACHMENTS: usize = 5;
 const QUOTE_CHARS: usize = 6000;
 
@@ -135,7 +134,13 @@ enum Part {
     Note(String),
     Image(Value),
 }
-async fn prepare(client: &Provider, sid: &str, a: &Value, data: Option<Download>) -> Result<Part> {
+async fn prepare(
+    client: &Provider,
+    sid: &str,
+    unique: String,
+    a: &Value,
+    data: Option<Download>,
+) -> Result<Part> {
     let filename = a["filename"].as_str().unwrap_or_default();
     let kind = a["content_type"]
         .as_str()
@@ -146,21 +151,23 @@ async fn prepare(client: &Provider, sid: &str, a: &Value, data: Option<Download>
         .trim()
         .to_ascii_lowercase();
     if let Some(file) = data {
-        if matches!(
+        let image = matches!(
             kind.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        ) && a["size"].as_u64().unwrap_or_default() <= MAX_INLINE_IMAGE
-            && file.data.len() <= MAX_INLINE_IMAGE as usize
-        {
+        );
+        if image && client.fits_inline(&kind, file.data.len()) {
             let encoded = tokio::task::spawn_blocking(move || STANDARD.encode(file.data)).await?;
             let mut image = json!({"type":"image","source":{"type":"base64","media_type":kind}});
             image["source"]["data"] = Value::String(encoded);
             return Ok(Part::Image(image));
         }
-        if let Some(path) = client
-            .upload(sid, &clean_filename(filename), &file.data)
-            .await?
-        {
+        // Discord llama image.png a todo lo que se pega; con el mismo nombre se pisarían.
+        let name = if image {
+            clean_filename(&format!("{unique}_{filename}"))
+        } else {
+            clean_filename(filename)
+        };
+        if let Some(path) = client.upload(sid, &name, &file.data).await? {
             return Ok(Part::Note(format!("[Attached file: {path}]")));
         }
     }
@@ -190,12 +197,10 @@ pub async fn build(
         client.session_for(key),
         try_join_all(files.iter().map(|a| read(ctx, a)))
     )?;
-    let parts = try_join_all(
-        files
-            .into_iter()
-            .zip(downloaded)
-            .map(|(a, data)| prepare(client, &session.0, a, data)),
-    )
+    let request = ctx.raw["id"].as_str().unwrap_or_default();
+    let parts = try_join_all(files.into_iter().zip(downloaded).enumerate().map(
+        |(i, (a, data))| prepare(client, &session.0, format!("{request}_{}", i + 1), a, data),
+    ))
     .await?;
     let mut content = vec![Value::Null];
     let mut text = format!(

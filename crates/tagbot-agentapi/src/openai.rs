@@ -25,6 +25,8 @@ pub const FAST_FOR: f64 = 10.;
 pub const POLL_SECONDS: f64 = 1.;
 pub const USAGE_WAIT: f64 = 2.;
 pub const MAX_INLINE_UPLOAD: usize = 5 * 1024 * 1024;
+/// Caracteres que OpenAI acepta en image_url. Si se pasa, rechaza el mensaje entero con un 400.
+pub const MAX_IMAGE_URL: usize = 1_048_576;
 pub const INBOX: &str = "/workspace/inbox";
 pub const FINISHED: [&str; 4] = ["completed", "failed", "cancelled", "incomplete"];
 pub const OPENAI_PRICES: [(&str, (f64, f64, f64)); 1] = [("gpt-6.3-astra", (8., 0.4, 40.))];
@@ -179,7 +181,12 @@ impl OpenAIAgentClient {
             }
             500.. => error("OpenAI tiene problemas ahora mismo. Prueba en un rato."),
             _ => {
-                warn!("Error de OpenAI ({status})");
+                // Solo el código y el campo: el mensaje puede citar lo que escribió alguien.
+                warn!(
+                    "Error de OpenAI ({status}) código={} campo={}",
+                    crate::one_line(code, 60),
+                    crate::one_line(field(details, "param"), 100)
+                );
                 generic()
             }
         }

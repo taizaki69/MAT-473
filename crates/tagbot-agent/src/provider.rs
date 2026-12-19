@@ -1,10 +1,14 @@
 //! tagbot/agent.py y agent_openai.py: selección del proveedor de una conversación.
 use crate::{Key, progress::Progress};
 use futures::future::BoxFuture;
-use tagbot_agentapi::{AgentClient, AgentResult, OpenAIAgentClient, Session, http_client};
+use tagbot_agentapi::{
+    AgentClient, AgentResult, MAX_IMAGE_URL, OpenAIAgentClient, Session, http_client,
+};
 use tagbot_app::App;
 use tagbot_core::storage::AgentSession;
 use tagbot_discord::{Error, Result, Value};
+
+const MAX_INLINE_IMAGE: usize = 3_500_000;
 
 pub enum Provider {
     Claude(AgentClient),
@@ -40,6 +44,15 @@ impl Provider {
             Self::OpenAI(c) => c.interrupt(sid).await?,
         }
         Ok(())
+    }
+    /// Si la imagen cabe dentro del propio mensaje; si no, va como archivo del entorno.
+    pub fn fits_inline(&self, kind: &str, bytes: usize) -> bool {
+        match self {
+            Self::Claude(_) => bytes <= MAX_INLINE_IMAGE,
+            Self::OpenAI(_) => {
+                "data:;base64,".len() + kind.len() + bytes.div_ceil(3) * 4 <= MAX_IMAGE_URL
+            }
+        }
     }
     pub async fn upload(&self, sid: &str, name: &str, data: &[u8]) -> Result<Option<String>> {
         Ok(match self {

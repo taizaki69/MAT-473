@@ -292,6 +292,36 @@ async fn test_attachments_go_inline_as_images_or_are_uploaded() {
 }
 
 #[tokio::test]
+async fn test_openai_gets_images_over_its_limit_as_files() {
+    let h = Harness::new(Fake::default(), openai, |_| {}).await;
+    h.fake.release_usage.cancel();
+    let attached = |id: &str, url: &str| json!({"id":id,"filename":"image.png","size":10,"url":url,"content_type":"image/png"});
+    let mut m = message(",agent analiza");
+    m["attachments"] = json!([
+        attached("10", "fits"),
+        attached("11", "large"),
+        attached("12", "large")
+    ]);
+    h.bot.dispatch(CREATE, m).await;
+    assert_eq!(h.fake.turns.load(Ordering::SeqCst), 1);
+    let event = h.fake.requests("/events")[0]["events"][0].clone();
+    let content = event["input"][0]["content"].as_array().unwrap();
+    // 1048576 es el máximo de image_url: un byte más en la imagen y OpenAI rechaza el turno.
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[1]["image_url"].as_str().unwrap().len(), 1_048_574);
+    let uploads = h.fake.requests("/env_1/files");
+    assert_eq!(uploads.len(), 2);
+    // Discord llama image.png a todo lo que se pega: una no puede pisar a la otra.
+    assert_ne!(uploads[0]["path"], uploads[1]["path"]);
+    let text = content[0]["text"].as_str().unwrap();
+    for upload in &uploads {
+        let path = upload["path"].as_str().unwrap();
+        assert!(path.starts_with("/workspace/inbox/") && path.ends_with("image.png"));
+        assert!(text.contains(&format!("[Attached file: {path}]")));
+    }
+}
+
+#[tokio::test]
 async fn test_the_agent_sees_the_image_and_embed_it_is_asked_about() {
     let h = Harness::default().await;
     let mut m = reply(9, ",agent ¿qué es?");
