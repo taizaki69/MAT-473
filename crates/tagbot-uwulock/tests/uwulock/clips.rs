@@ -160,3 +160,70 @@ async fn test_videos() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_gif_pickers_come_out_as_gifs() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path();
+    let silent = |size: &'static str| {
+        [
+            "-f".to_owned(),
+            "lavfi".into(),
+            "-i".into(),
+            format!("testsrc=size={size}:duration=1:rate=10"),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]
+    };
+    let small = silent("320x240");
+    let small = make(dir, &small.each_ref().map(String::as_str), "small.mp4").await;
+    let large = silent("960x720");
+    let large = make(dir, &large.each_ref().map(String::as_str), "large.mp4").await;
+    let loud = make(
+        dir,
+        &[
+            "-i",
+            "small.mp4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=200:duration=1",
+        ],
+        "loud.mp4",
+    )
+    .await;
+    let page = "https://klipy.com/gifs/a";
+    let proxy = "https://media.discordapp.net/a.mp4";
+    let direct = "https://media.tenor.com/abc/a.mp4";
+    for (answer, url, data, kind) in [
+        (CAPTION, page, &small, "gif"),
+        ("mal", page, &small, "gif"),
+        (NOTHING, page, &large, "gif"),
+        (CAPTION, page, &loud, "video"),
+        // Sin mensaje de prueba no hay original que conservar: se sube.
+        (NOTHING, direct, &small, "gif"),
+        (CAPTION, direct, &small, "gif"),
+    ] {
+        let (r, _) = reads(answer).await;
+        let source = if url == page { proxy } else { direct };
+        r.web.put(source, data.clone(), "video/mp4");
+        r.rest.reply(
+            "webhooks/900/t/messages/10001?wait=true",
+            Ok(json!({"embeds":[{"type":"gifv","url":url,"video":{"proxy_url":proxy}}]})),
+        );
+        let calls = r.send(msg(1, url)).await;
+        let posts = posts(&calls);
+        let file = posts
+            .last()
+            .and_then(|c| c.files.first())
+            .unwrap_or_else(|| panic!("{answer} {url} {kind}: {:?}", body(&calls)));
+        let ext = if kind == "gif" { ".gif" } else { ".mp4" };
+        assert!(file.filename.ends_with(ext), "{answer} {}", file.filename);
+        let dest = dir.join("result");
+        fs::write(&dest, &file.data).await.unwrap();
+        let info = probe(dest).await.unwrap();
+        assert_eq!(info.kind, kind, "{answer} {url}");
+        assert!((0.9..1.2).contains(&info.duration));
+        assert!(info.width <= 640);
+    }
+}

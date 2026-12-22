@@ -13,6 +13,16 @@ use tagbot_discord::{Error, File, Result};
 use tagbot_media::{self as media, Info, Plan, input_args, render};
 use tokio::{fs, task::spawn_blocking};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Target {
+    Audio,
+    Video,
+    /// Tenor y Klipy sirven sus GIF como MP4 mudos: subidos tal cual salen con reproductor.
+    /// `keep` indica que el mensaje de prueba puede quedarse si no hay nada que cambiar.
+    Gif {
+        keep: bool,
+    },
+}
 fn voices(mode: &str) -> Vec<String> {
     let args: &[&str] = if mode == "mock" {
         &[
@@ -55,12 +65,12 @@ pub async fn change(
     file: &File,
     p: Person,
     limit: usize,
-    audio_only: bool,
+    target: Target,
 ) -> Result<Outcome> {
     let dir = spawn_blocking(tempfile::tempdir)
         .await?
         .map_err(Error::internal)?;
-    let result = process(reader, app, file, p, limit, audio_only, dir.path()).await;
+    let result = process(reader, app, file, p, limit, target, dir.path()).await;
     let _ = spawn_blocking(move || dir.close()).await;
     result
 }
@@ -70,7 +80,7 @@ async fn process(
     file: &File,
     p: Person,
     limit: usize,
-    audio_only: bool,
+    target: Target,
     work: &Path,
 ) -> Result<Outcome> {
     let source = work.join("original");
@@ -78,7 +88,7 @@ async fn process(
         .await
         .map_err(Error::internal)?;
     let info = media::probe(&source).await?;
-    if audio_only || info.kind == "audio" {
+    if target == Target::Audio || info.kind == "audio" {
         let plan = Plan {
             audio: voices(p.mode),
             ..Default::default()
@@ -135,6 +145,8 @@ async fn process(
         vec![]
     };
     let small = info.width.max(info.height) <= 640;
+    // Los clips con sonido de esos sitios sí son vídeos.
+    let gif = matches!(target, Target::Gif { .. }) && !info.has_audio;
     let name = converted(&file.filename, p.mode, "video", "mp4");
     let even = |v: f64| ((v / 2.).round_ties_even() as u32).max(1) * 2;
     let mut plan = Plan {
@@ -196,10 +208,14 @@ async fn process(
             plan.graph = format!("{graph};[b{n}]null{{o}}");
         }
         Some(_) => {
-            if small && plan.audio.is_empty() {
+            if small && plan.audio.is_empty() && (!gif || target == (Target::Gif { keep: true })) {
                 return Ok(Outcome::Same);
             }
-            if small && info.vcodec == "h264" && (file.data.len() as f64) < limit as f64 * 0.9 {
+            if small
+                && !gif
+                && info.vcodec == "h264"
+                && (file.data.len() as f64) < limit as f64 * 0.9
+            {
                 let dest = work.join("copia.mp4");
                 ffmpeg(
                     &info,
@@ -233,6 +249,15 @@ async fn process(
                 plan.video
                     .push("scale=w='if(gt(iw,ih),640,-2)':h='if(gt(iw,ih),-2,640)'".into());
             }
+        }
+    }
+    if gif {
+        match render(&info, plan.clone(), work, limit as u64, Some("gif"), "gif").await {
+            Ok(path) => {
+                return upload(path, converted(&file.filename, p.mode, "gif", "gif")).await;
+            }
+            // Un GIF pesa mucho más que el MP4: si no cabe, mejor el vídeo que nada.
+            Err(e) => tracing::info!("El GIF con uwulock se queda en vídeo: {e}"),
         }
     }
     let path = render(&info, plan, work, limit as u64, Some("mp4"), "video").await?;

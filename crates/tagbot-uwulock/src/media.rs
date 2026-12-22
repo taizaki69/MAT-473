@@ -2,7 +2,7 @@
 use crate::{
     ocr::{self, FRAME_SIDE, READ_SIDE, Reader},
     paint::{Painter, Pixelated},
-    video,
+    video::{self, Target},
 };
 use std::{path::Path, sync::Arc};
 use tagbot_app::App;
@@ -130,22 +130,12 @@ impl Media {
         let name = &file.filename;
         let data = &file.data;
         if kind.starts_with("audio/") || kind.starts_with("video/") {
-            let Ok(_permit) = self.slots.acquire().await else {
-                return Outcome::Gone;
+            let target = if kind.starts_with("audio/") {
+                Target::Audio
+            } else {
+                Target::Video
             };
-            return video::change(
-                &self.reader,
-                app,
-                file,
-                p,
-                limit,
-                kind.starts_with("audio/"),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("No se pudo cambiar un archivo ({kind}) con uwulock: {e}");
-                Outcome::Gone
-            });
+            return self.clip(app, file, p, limit, target).await;
         }
         if (kind.starts_with("image/") && !kind.contains("svg")) || is_picture(data) {
             return self
@@ -170,6 +160,24 @@ impl Media {
         })
         .await
         .unwrap_or(Outcome::Gone)
+    }
+    pub async fn clip(
+        &self,
+        app: &App,
+        file: &File,
+        p: Person,
+        limit: usize,
+        target: Target,
+    ) -> Outcome {
+        let Ok(_permit) = self.slots.acquire().await else {
+            return Outcome::Gone;
+        };
+        video::change(&self.reader, app, file, p, limit, target)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("No se pudo cambiar un vídeo o audio con uwulock: {e}");
+                Outcome::Gone
+            })
     }
     async fn picture(
         &self,

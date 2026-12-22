@@ -3,6 +3,7 @@ use crate::{
     Cog,
     media::{self, Outcome, Person},
     s,
+    video::Target,
     webhook::Sender,
 };
 use futures::future::join_all;
@@ -152,6 +153,7 @@ impl Cog {
         url: &str,
         sender: Option<&Sender<'_>>,
         asked: &mut bool,
+        gif: &mut bool,
     ) -> Option<(File, String)> {
         if let Some(found) = self.get_shown(bot, url).await {
             return Some(found);
@@ -179,6 +181,7 @@ impl Cog {
                     if let Some(address) = e[part][key].as_str()
                         && let Some(found) = self.get_shown(bot, address).await
                     {
+                        *gif |= e["type"] == "gifv";
                         return Some(found);
                     }
                 }
@@ -200,9 +203,16 @@ impl Cog {
         });
         let host = host_of(url);
         let mut asked = false;
+        let mut gif = within(&host, GIF);
         let found = timeout(
             Duration::from_secs(12),
-            self.fetch_shown(bot, url, sender.filter(|_| hosted(&host)), &mut asked),
+            self.fetch_shown(
+                bot,
+                url,
+                sender.filter(|_| hosted(&host)),
+                &mut asked,
+                &mut gif,
+            ),
         )
         .await
         .ok()
@@ -217,11 +227,15 @@ impl Cog {
                 Outcome::Same
             };
         };
-        match self
-            .media
-            .file(&self.app, &file, &kind, p, limit, false)
-            .await
-        {
+        let outcome = if gif && kind.starts_with("video/") {
+            let target = Target::Gif { keep: asked };
+            self.media.clip(&self.app, &file, p, limit, target).await
+        } else {
+            self.media
+                .file(&self.app, &file, &kind, p, limit, false)
+                .await
+        };
+        match outcome {
             Outcome::Same if asked => Outcome::Posted,
             Outcome::Same if file.data.len() > limit => Outcome::Gone,
             Outcome::Same => media::as_upload(file, p.mode, false),
