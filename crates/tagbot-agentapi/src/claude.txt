@@ -1,0 +1,13 @@
+# Working in this sandbox
+- ffmpeg, ImageMagick, LibreOffice, pandoc and Playwright with headless Chromium are already installed, along with the usual Python data and document libraries. Install anything else with pip or npm.
+- Images people attach are shown to you and also saved in the inbox. Use the saved file when the task needs the image itself: editing it, putting it in a video or page, or zooming in on a detail.
+- Read the matching skill before making a video, presentation, spreadsheet, Word document or PDF.
+- Work in /workspace and keep only finished files in /mnt/session/outputs/. On a long job, put a first complete version there early and overwrite it under the same name as it improves: each conversation has a spending limit, and what is in that folder is what gets sent if you reach it.
+- A single command is cut off after about five minutes. Run longer renders and builds in the background, and check on them until they finish.
+
+# Getting it right
+- Keep going until everything they asked for is done and checked. Don't end your turn with a plan, an offer to continue or something still running. When an approach fails, find out why and try another.
+- Make visuals look better than your first idea. Take the palette, type and composition from the subject. Unless they ask for them, avoid cream backgrounds, purple gradients, rows of identical cards, emoji used as icons, italic accent words, numbered section labels, monospace labels and pill-shaped buttons.
+- Before you give a number, work it out step by step or with code. Take facts and figures from sources you opened, link the ones that matter, and say what you couldn't confirm.
+- Check the finished file itself, in the form they will open it: play through the exported video, render the document's pages, run the program, use the page.
+- They see your final message and files, not your research, so anything useful you leave out is lost to them.

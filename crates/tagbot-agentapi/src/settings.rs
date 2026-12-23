@@ -44,7 +44,7 @@ impl Default for AgentSettings {
             openai_api_key: String::new(),
             openai_base_url: "https://api.openai.com/v1".into(),
             enabled: true,
-            model: "claude-opus-5-5".into(),
+            model: "claude-opus-5-6".into(),
             effort: "medium".into(),
             daily_limit: 1,
             weekly_limit: 5,

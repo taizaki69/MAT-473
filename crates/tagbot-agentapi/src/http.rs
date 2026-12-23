@@ -32,6 +32,7 @@ enum Payload<'a> {
     Get,
     Json(Bytes, Option<String>),
     File(&'a str, Bytes),
+    Files(&'a [(&'a str, String)]),
     Stream,
     Download,
 }
@@ -101,6 +102,14 @@ impl<'a> Http<'a> {
     pub async fn upload(&self, name: &str, data: Bytes) -> Result<Value, AgentError> {
         self.json("/v1/files", Payload::File(name, data)).await
     }
+    /// Una habilidad es una carpeta: el nombre de cada parte lleva su ruta relativa.
+    pub async fn upload_all(
+        &self,
+        path: &str,
+        files: &[(&str, String)],
+    ) -> Result<Value, AgentError> {
+        self.json(path, Payload::Files(files)).await
+    }
     async fn json(&self, path: &str, payload: Payload<'_>) -> Result<Value, AgentError> {
         let Reply::Body(body) = self.request(path, payload).await? else {
             return Err(generic());
@@ -136,7 +145,7 @@ impl<'a> Http<'a> {
     async fn request(&self, path: &str, payload: Payload<'_>) -> Result<Reply, AgentError> {
         let url = format!("{}{path}", self.base.trim_end_matches('/'));
         let method = match payload {
-            Payload::Json(..) | Payload::File(..) => Method::POST,
+            Payload::Json(..) | Payload::File(..) | Payload::Files(..) => Method::POST,
             _ => Method::GET,
         };
         let safe = method == Method::GET || matches!(payload, Payload::Json(_, Some(_)));
@@ -160,7 +169,10 @@ impl<'a> Http<'a> {
                             "application/json"
                         },
                     );
-                if !matches!(payload, Payload::Download | Payload::File(..)) {
+                if !matches!(
+                    payload,
+                    Payload::Download | Payload::File(..) | Payload::Files(..)
+                ) {
                     req = req.header("anthropic-beta", MANAGED_BETA)
                 }
             }
@@ -181,6 +193,16 @@ impl<'a> Http<'a> {
                             .mime_str(mime)
                             .map_err(|_| generic())?;
                     req = req.multipart(multipart::Form::new().part("file", part));
+                }
+                Payload::Files(files) => {
+                    let form = files
+                        .iter()
+                        .fold(multipart::Form::new(), |form, (name, text)| {
+                            let part =
+                                multipart::Part::text(text.clone()).file_name(name.to_string());
+                            form.part("files[]", part)
+                        });
+                    req = req.multipart(form);
                 }
                 _ => {}
             }

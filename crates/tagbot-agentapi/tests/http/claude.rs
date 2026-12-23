@@ -1,6 +1,8 @@
 //! tagbot/agent.py: sesiones, flujo SSE, facturación y archivos.
 use super::*;
 const AGENT: &str = "POST /v1/agents";
+const SKILLS: &str = "POST /v1/skills";
+const HISTORY: &str = "GET /v1/sessions/sesn_1/events?order=desc&limit=100";
 const ENV: &str = "POST /v1/environments";
 const CREATE: &str = "POST /v1/sessions";
 const SESSION: &str = "GET /v1/sessions/sesn_1";
@@ -21,6 +23,7 @@ fn chart() -> Value {
 }
 impl Fake {
     fn definitions(&self) {
+        self.json(SKILLS, json!({"id":"skill_1"}));
         self.json(AGENT, json!({"id":"agent_1","version":1}));
         self.json(ENV, json!({"id":"env_1"}));
     }
@@ -72,7 +75,22 @@ async fn test_agent_and_environment_are_created_once_and_updated_when_config_cha
     let (a, b) = tokio::join!(first.ensure(), first.ensure());
     assert_eq!(a.unwrap(), ("agent_1".into(), "env_1".into()));
     assert_eq!(b.unwrap(), f.claude().ensure().await.unwrap());
-    assert_eq!(f.calls(AGENT)[0].json(), agent_definition(&f.settings));
+    let mut definition = agent_definition(&f.settings);
+    definition["skills"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"custom","skill_id":"skill_1","version":"latest"}));
+    assert_eq!(f.calls(AGENT)[0].json(), definition);
+    assert_eq!(f.calls(SKILLS).len(), 1);
+    let upload = String::from_utf8(f.calls(SKILLS)[0].body.to_vec()).unwrap();
+    for part in [
+        "name=\"files[]\"; filename=\"video-production/SKILL.md\"",
+        "name=\"files[]\"; filename=\"video-production/scripts/review.py\"",
+        "/mnt/session/outputs/",
+    ] {
+        assert!(upload.contains(part), "{part}");
+    }
+    assert!(!upload.contains("/workspace/outputs/"));
     assert_eq!(
         f.calls(ENV)[0].json(),
         json!({"name":"tagbot-agent","config":environment_config(&f.settings)})
@@ -466,6 +484,7 @@ async fn cancelled_while_opening_stream_does_not_send_user_message() {
 async fn eof_without_terminal_event_interrupts_and_collects_partial_usage() {
     let f = Fake::new().await;
     f.stream(&[message("parcial")], false);
+    f.status(STREAM, 404, json!({}));
     f.json(EVENTS, json!({"data":[]}));
     f.json(FILES, json!({"data":[]}));
     f.cost("12");
@@ -477,5 +496,115 @@ async fn eof_without_terminal_event_interrupts_and_collects_partial_usage() {
         f.calls(EVENTS)[1].json()["events"][0]["type"],
         "user.interrupt"
     );
+    f.done();
+}
+
+fn stamped(id: &str, mut event: Value) -> Value {
+    event["id"] = json!(id);
+    event["processed_at"] = json!(chrono::Utc::now());
+    event
+}
+
+#[tokio::test]
+async fn a_dropped_stream_is_resumed_without_losing_or_repeating_events() {
+    let f = Fake::new().await;
+    let bash = stamped("e2", tool("bash"));
+    let search = stamped("e3", tool("web_search"));
+    // El primer flujo se corta tras e2; e3 solo queda en el historial.
+    f.json(EVENTS, json!({"data":[{"id":"u2","type":"user.message"}]}));
+    f.stream(&[stamped("e1", message("Voy.")), bash.clone()], false);
+    f.stream(
+        &[
+            search.clone(),
+            stamped("e4", message("Hecho.")),
+            stamped("e5", idle("end_turn")),
+        ],
+        false,
+    );
+    f.json(
+        HISTORY,
+        json!({"data":[{"id":"q","type":"user.interrupt","processed_at":null},search],"next_page":"p2"}),
+    );
+    // Lo anterior a nuestro mensaje es de otro turno: su final no puede cerrar este.
+    f.json(
+        &format!("{HISTORY}&page=p2"),
+        json!({"data":[bash,stamped("e1", message("Voy.")),stamped("u2", json!({"type":"user.message"})),stamped("e0", idle("end_turn"))]}),
+    );
+    f.cost("10");
+    f.json(FILES, json!({"data":[chart()]}));
+    f.queue(
+        "GET /v1/files/file_chart/content",
+        b"PNG".as_slice().into_response(),
+    );
+    let result = f.claude().run("sesn_1", &[], 0., None).await.unwrap();
+    assert_eq!(
+        (result.stop.as_str(), result.text.as_str()),
+        ("end_turn", "Hecho.")
+    );
+    assert_eq!(json!(result.tools), json!({"bash":1,"web_search":1}));
+    assert_eq!(f.calls(EVENTS).len(), 1);
+}
+
+#[tokio::test]
+async fn a_rewritten_file_is_sent_once_in_its_last_version() {
+    let f = Fake::new().await;
+    let now = chrono::Utc::now();
+    let file = |id: &str, name: &str, secs: i64| json!({"id":id,"filename":name,"size_bytes":3,"downloadable":true,"created_at":now + chrono::TimeDelta::seconds(secs)});
+    let mut mounted = file("mounted", "foto.png", 0);
+    mounted["downloadable"] = json!(false);
+    f.json(
+        FILES,
+        json!({"data":[mounted,file("new","a.png",9),file("old","a.png",1),file("other","b.png",5)]}),
+    );
+    f.cost("0");
+    for (id, data) in [("other", "B"), ("new", "A2")] {
+        f.queue(&format!("GET /v1/files/{id}/content"), data.into_response());
+    }
+    let mut result = AgentResult::default();
+    f.claude().collect("sesn_1", &mut result, now, 0.).await;
+    // El adjunto que montamos nosotros no es una entrega fallida.
+    assert!(result.skipped_files.is_empty());
+    assert_eq!(
+        result.files,
+        [
+            ("b.png".into(), Bytes::from_static(b"B")),
+            ("a.png".into(), Bytes::from_static(b"A2"))
+        ]
+    );
+    f.done();
+}
+
+#[tokio::test]
+async fn a_session_from_the_other_provider_is_replaced() {
+    let f = Fake::new().await;
+    f.store.agent_session_set(200, 42, "sess_openai").unwrap();
+    f.status("GET /v1/sessions/sess_openai", 400, json!({}));
+    f.definitions();
+    f.json(CREATE, json!({"id":"sesn_1"}));
+    assert_eq!(
+        f.claude().session_for(200, 42).await.unwrap(),
+        ("sesn_1".into(), 0., true)
+    );
+    f.done();
+}
+
+#[tokio::test]
+async fn the_video_skill_is_versioned_and_its_failure_does_not_stop_the_agent() {
+    let f = Fake::new().await;
+    f.status(SKILLS, 400, json!({}));
+    f.json(AGENT, json!({"id":"agent_1"}));
+    assert_eq!(f.claude().ensure_agent().await.unwrap(), "agent_1");
+    assert_eq!(f.calls(AGENT)[0].json(), agent_definition(&f.settings));
+    f.store.set_state("agent_skill_id", "skill_1").unwrap();
+    f.store.set_state("agent_skill_hash", "vieja").unwrap();
+    f.json("POST /v1/skills/skill_1/versions", json!({"id":"v2"}));
+    f.json("POST /v1/agents/agent_1", json!({"id":"agent_1"}));
+    f.claude().ensure_agent().await.unwrap();
+    assert_eq!(
+        f.calls("POST /v1/agents/agent_1")[0].json()["skills"][4]["skill_id"],
+        "skill_1"
+    );
+    // Con todo guardado, un reinicio no vuelve a subir nada.
+    f.claude().ensure_agent().await.unwrap();
     f.done();
 }

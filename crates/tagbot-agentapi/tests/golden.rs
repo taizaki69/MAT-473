@@ -123,7 +123,7 @@ fn test_settings_come_from_the_environment() {
     let a = agent_settings(&env, "a", "b").unwrap();
     assert!(a.ready() && a.api_key == "sk-ant" && a.effort == "high");
     assert!(a.daily_limit == 1 && a.session_budget == 1.5 && a.network == "limited");
-    assert!(a.model == "claude-opus-5-5" && a.bot_name == "a");
+    assert!(a.model == "claude-opus-5-6" && a.bot_name == "a");
     assert!(
         !agent_settings(env.set("AGENT", "off"), "a", "b")
             .unwrap()
@@ -147,7 +147,7 @@ fn test_agent_definition_is_short_answer_opus_with_every_tool() {
     let d = agent_definition(&s);
     assert_eq!(
         d["model"],
-        json!({"id":"claude-opus-5-5","effort":"medium"})
+        json!({"id":"claude-opus-5-6","effort":"medium"})
     );
     for name in ["Claude, by Anthropic", "MAT-473", "/mnt/session/outputs/"] {
         assert!(d["system"].as_str().unwrap().contains(name))

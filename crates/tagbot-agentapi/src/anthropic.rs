@@ -2,15 +2,18 @@
 use crate::{
     AgentError, AgentResult, AgentSettings, ENVIRONMENT_NAME, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES,
     ProgressCallback, Session, agent_definition, array, describe_step, dollars, environment_config,
-    error, expired, field, fingerprint, generic, http::Http, id, py, storage_error,
+    error, expired, field, fingerprint, generic, http::Http, id, py, storage_error, video_skill,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::join_all;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 use tagbot_core::{Store, storage::AgentSession};
 use tokio::{
     sync::OnceCell,
@@ -20,6 +23,10 @@ use tracing::{info, warn};
 
 pub const MANAGED_BETA: &str = "managed-agents-2026-04-01";
 pub const FILE_RETRIES: [f64; 2] = [0.5, 1.];
+/// Esperas antes de cada reconexión seguida sin noticias del agente.
+const RECONNECTS: [u64; 5] = [0, 1, 3, 10, 30];
+/// Un flujo que duró esto y se cerró callado no cuenta como fallo: un comando largo no emite nada.
+const QUIET_STREAM: Duration = Duration::from_secs(30);
 
 /// None representa APIConnectionError; un error dentro de un SSE tiene estado 200.
 pub fn explain(status: Option<u16>, message: &str) -> AgentError {
@@ -90,8 +97,59 @@ impl AgentClient {
             .await
             .cloned()
     }
+    /// La habilidad de video. Sin ella el agente trabaja igual, así que un fallo no lo para.
+    async fn ensure_skill(&self) -> Result<Option<String>, AgentError> {
+        let files = video_skill();
+        let wanted = fingerprint(&json!(files));
+        let mut skill = self
+            .store
+            .state("agent_skill_id", "")
+            .map_err(storage_error)?;
+        if !skill.is_empty()
+            && self
+                .store
+                .state("agent_skill_hash", "")
+                .map_err(storage_error)?
+                == wanted
+        {
+            return Ok(Some(skill));
+        }
+        if !skill.is_empty() {
+            let path = format!("/v1/skills/{}/versions", segment(&skill)?);
+            match self.http().upload_all(&path, &files).await {
+                Ok(_) => {}
+                Err(e) if e.status == Some(404) => skill.clear(),
+                Err(e) => {
+                    warn!("No se pudo actualizar la habilidad de video de ,agent: {e}");
+                    return Ok(Some(skill));
+                }
+            }
+        }
+        if skill.is_empty() {
+            let created = self.http().upload_all("/v1/skills", &files).await;
+            skill = match created.as_ref().map_err(Clone::clone).and_then(id) {
+                Ok(id) => id.into(),
+                Err(e) => {
+                    warn!("No se pudo subir la habilidad de video de ,agent: {e}");
+                    return Ok(None);
+                }
+            };
+        }
+        self.store
+            .set_state("agent_skill_id", &skill)
+            .map_err(storage_error)?;
+        self.store
+            .set_state("agent_skill_hash", &wanted)
+            .map_err(storage_error)?;
+        Ok(Some(skill))
+    }
     pub async fn ensure_agent(&self) -> Result<String, AgentError> {
-        let definition = agent_definition(&self.settings);
+        let mut definition = agent_definition(&self.settings);
+        if let Some(skill) = self.ensure_skill().await?
+            && let Some(skills) = definition["skills"].as_array_mut()
+        {
+            skills.push(json!({"type":"custom","skill_id":skill,"version":"latest"}));
+        }
         let wanted = fingerprint(&definition);
         let mut agent = self.store.state("agent_id", "").map_err(storage_error)?;
         if !agent.is_empty() {
@@ -104,6 +162,7 @@ impl AgentClient {
                 "model": definition["model"],
                 "name": definition["name"],
                 "system": definition["system"],
+                "skills": definition["skills"],
                 "tools": definition["tools"]
             });
             match self
@@ -122,6 +181,7 @@ impl AgentClient {
                 "name": definition["name"],
                 "description": definition["description"],
                 "system": definition["system"],
+                "skills": definition["skills"],
                 "tools": definition["tools"]
             });
             agent = id(&self.http().post("/v1/agents", body).await?)?.into();
@@ -197,7 +257,8 @@ impl AgentClient {
                 Ok(s) if s["status"] != "terminated" && !py::truthy(&s["archived_at"]) => {
                     return Ok((row.session_id, row.cost, false));
                 }
-                Err(e) if e.status != Some(404) => return Err(e),
+                // Con un 400, el identificador es de otro proveedor (se cambió AGENT_PROVIDER).
+                Err(e) if !matches!(e.status, Some(400 | 404)) => return Err(e),
                 _ => {}
             }
         }
@@ -226,17 +287,60 @@ impl AgentClient {
         self.http().post(&path, body).await?;
         Ok(format!("/mnt/session/uploads/discord/{name}"))
     }
-    async fn send(&self, sid: &str, event: Value) -> Result<(), AgentError> {
-        self.http()
+    /// Devuelve el identificador que el servidor le dio al evento, o vacío si no lo dice.
+    async fn send(&self, sid: &str, event: Value) -> Result<String, AgentError> {
+        let sent = self
+            .http()
             .post(
                 &format!("/v1/sessions/{}/events", segment(sid)?),
                 crate::events_body(event),
             )
             .await?;
-        Ok(())
+        Ok(field(&sent["data"][0], "id").into())
+    }
+    /// Lo que pasó desde el mensaje `sent`. El flujo no repite lo emitido durante un corte.
+    async fn history(&self, sid: &str, sent: &str) -> Result<VecDeque<Value>, AgentError> {
+        let mut events = VecDeque::new();
+        let mut query = "order=desc&limit=100".to_owned();
+        let mut pages = HashSet::new();
+        loop {
+            let path = format!("/v1/sessions/{}/events?{query}", segment(sid)?);
+            let mut listing = self.http().get(&path).await?;
+            if let Some(items) = listing["data"].as_array_mut() {
+                for item in items {
+                    if item["type"] == "user.message" && (sent.is_empty() || item["id"] == sent) {
+                        return Ok(events);
+                    }
+                    // Sin fecha sigue en cola: el flujo lo enviará cuando se procese.
+                    if !item["processed_at"].is_null() {
+                        events.push_front(item.take())
+                    }
+                }
+            }
+            let page = field(&listing, "next_page").to_owned();
+            if page.is_empty() || !pages.insert(page.clone()) {
+                // Sin nuestro mensaje no se sabe qué eventos son de este turno.
+                return Ok(VecDeque::new());
+            }
+            query = url::form_urlencoded::Serializer::new("order=desc&limit=100".to_owned())
+                .append_pair("page", &page)
+                .finish();
+        }
+    }
+    async fn resume(
+        &self,
+        sid: &str,
+        path: &str,
+        sent: &str,
+    ) -> Result<(Feed, VecDeque<Value>), AgentError> {
+        // Abrir antes de leer el historial para que no quede hueco entre los dos.
+        let feed = Feed::new(self.http().stream(path).await?);
+        let missed = self.history(sid, sent).await?;
+        Ok((feed, missed))
     }
     pub async fn interrupt(&self, sid: &str) -> Result<(), AgentError> {
-        self.send(sid, json!({"type":"user.interrupt"})).await
+        self.send(sid, json!({"type":"user.interrupt"})).await?;
+        Ok(())
     }
     pub async fn deny(&self, sid: &str, event_id: &str) -> Result<(), AgentError> {
         self.send(
@@ -244,7 +348,8 @@ impl AgentClient {
             json!({"type":"user.tool_confirmation","tool_use_id":event_id,"result":"deny",
             "deny_message":"Not allowed in this Discord bot. Do it another way or explain."}),
         )
-        .await
+        .await?;
+        Ok(())
     }
     pub async fn run(
         &self,
@@ -273,82 +378,116 @@ impl AgentClient {
         let mut messages = Vec::<String>::new();
         let turn = async {
             // El flujo debe estar abierto antes de enviar para no perder el primer evento.
-            let mut stream = self
-                .http()
-                .stream(&format!("/v1/sessions/{}/events/stream", segment(sid)?))
-                .await?;
+            let path = format!("/v1/sessions/{}/events/stream", segment(sid)?);
+            let mut feed = Feed::new(self.http().stream(&path).await?);
             if !start() {
                 return Err(generic());
             }
-            self.send(sid, json!({"type":"user.message","content":content}))
+            let sent = self
+                .send(sid, json!({"type":"user.message","content":content}))
                 .await?;
-            let mut decoder = Sse::default();
-            while let Some(chunk) = stream.chunk().await.map_err(|_| explain(None, ""))? {
-                for byte in chunk {
-                    let Some(event) = decoder.push(byte)? else {
-                        continue;
-                    };
-                    match field(&event, "type") {
-                        "agent.message" => {
-                            let text: String = array(&event["content"])
-                                .iter()
-                                .filter(|v| v["type"] == "text")
-                                .map(|v| field(v, "text"))
-                                .collect();
-                            let text = py::strip(&text);
-                            if !text.is_empty() {
-                                messages.push(text.into())
+            let mut missed = VecDeque::new();
+            let mut seen = HashSet::new();
+            let mut failures = 0;
+            loop {
+                let event = match missed.pop_front() {
+                    Some(event) => event,
+                    None => match feed.next().await? {
+                        Some(event) => event,
+                        None => {
+                            // El servidor cierra sin error los flujos callados y la red se corta;
+                            // el agente sigue trabajando en los dos casos.
+                            if feed.opened.elapsed() >= QUIET_STREAM {
+                                failures = 0;
                             }
-                        }
-                        "agent.tool_use" | "agent.mcp_tool_use" => {
-                            let name = event["name"].as_str().unwrap_or("?");
-                            *result.tools.entry(name.into()).or_default() += 1;
-                            if let Some(text) = messages.pop() {
-                                last = text;
-                                messages.clear();
-                                if let Some(cb) = progress.as_deref_mut() {
-                                    cb(describe_step("message", &json!({"text":last}))).await
+                            loop {
+                                let Some(wait) = RECONNECTS.get(failures) else {
+                                    return Ok(());
+                                };
+                                failures += 1;
+                                sleep(Duration::from_secs(*wait)).await;
+                                match self.resume(sid, &path, &sent).await {
+                                    Ok(resumed) => {
+                                        (feed, missed) = resumed;
+                                        break;
+                                    }
+                                    Err(e) if matches!(e.status, Some(400..=404)) => {
+                                        return Ok(());
+                                    }
+                                    Err(e) => {
+                                        warn!("No se pudo retomar el flujo de {sid}: {e}")
+                                    }
                                 }
                             }
-                            if let Some(cb) = progress.as_deref_mut() {
-                                cb(describe_step(name, &event["input"])).await
-                            }
-                            if event["evaluated_permission"] == "ask" {
-                                self.deny(sid, id(&event)?).await?
-                            }
+                            continue;
                         }
-                        "agent.custom_tool_use" => {
-                            self.send(sid,json!({"type":"user.custom_tool_result","custom_tool_use_id":id(&event)?,
-                                "content":[{"type":"text","text":"Not available."}],"is_error":true})).await?;
+                    },
+                };
+                if let Some(id) = event["id"].as_str()
+                    && !seen.insert(id.to_owned())
+                {
+                    continue;
+                }
+                failures = 0;
+                match field(&event, "type") {
+                    "agent.message" => {
+                        let text: String = array(&event["content"])
+                            .iter()
+                            .filter(|v| v["type"] == "text")
+                            .map(|v| field(v, "text"))
+                            .collect();
+                        let text = py::strip(&text);
+                        if !text.is_empty() {
+                            messages.push(text.into())
                         }
-                        "session.error" => {
-                            result
-                                .errors
-                                .push(event["error"]["type"].as_str().unwrap_or("unknown").into());
-                            warn!("Error en la sesión {sid}")
-                        }
-                        "session.status_idle" => {
-                            let reason = field(&event["stop_reason"], "type");
-                            if reason == "requires_action" {
-                                continue;
-                            }
-                            result.stop = if reason.is_empty() {
-                                "end_turn"
-                            } else {
-                                reason
-                            }
-                            .into();
-                            return Ok::<(), AgentError>(());
-                        }
-                        "session.status_terminated" => {
-                            result.stop = "terminated".into();
-                            return Ok(());
-                        }
-                        _ => {}
                     }
+                    "agent.tool_use" | "agent.mcp_tool_use" => {
+                        let name = event["name"].as_str().unwrap_or("?");
+                        *result.tools.entry(name.into()).or_default() += 1;
+                        if let Some(text) = messages.pop() {
+                            last = text;
+                            messages.clear();
+                            if let Some(cb) = progress.as_deref_mut() {
+                                cb(describe_step("message", &json!({"text":last}))).await
+                            }
+                        }
+                        if let Some(cb) = progress.as_deref_mut() {
+                            cb(describe_step(name, &event["input"])).await
+                        }
+                        if event["evaluated_permission"] == "ask" {
+                            self.deny(sid, id(&event)?).await?
+                        }
+                    }
+                    "agent.custom_tool_use" => {
+                        self.send(sid,json!({"type":"user.custom_tool_result","custom_tool_use_id":id(&event)?,
+                                "content":[{"type":"text","text":"Not available."}],"is_error":true})).await?;
+                    }
+                    "session.error" => {
+                        result
+                            .errors
+                            .push(event["error"]["type"].as_str().unwrap_or("unknown").into());
+                        warn!("Error en la sesión {sid}")
+                    }
+                    "session.status_idle" => {
+                        let reason = field(&event["stop_reason"], "type");
+                        if reason == "requires_action" {
+                            continue;
+                        }
+                        result.stop = if reason.is_empty() {
+                            "end_turn"
+                        } else {
+                            reason
+                        }
+                        .into();
+                        return Ok::<(), AgentError>(());
+                    }
+                    "session.status_terminated" => {
+                        result.stop = "terminated".into();
+                        return Ok(());
+                    }
+                    _ => {}
                 }
             }
-            Ok(())
         };
         if self.settings.timeout == 0 {
             turn.await?
@@ -402,6 +541,10 @@ impl AgentClient {
                 let mut listing = self.http().get(&format!("/v1/files?{query}")).await?;
                 if let Some(items) = listing["data"].as_array_mut() {
                     for item in items {
+                        // La lista trae también los adjuntos que montamos nosotros.
+                        if item["downloadable"] == false {
+                            continue;
+                        }
                         if let Ok(created) = DateTime::parse_from_rfc3339(field(item, "created_at"))
                             && created >= since
                         {
@@ -415,6 +558,11 @@ impl AgentClient {
                 }
             }
             files.sort_by_key(|(created, _)| *created);
+            // Cada vez que el agente reescribe un archivo aparece otra copia: vale la última.
+            let mut names = HashSet::new();
+            files.reverse();
+            files.retain(|(_, file)| names.insert(field(file, "filename").to_owned()));
+            files.reverse();
             {
                 let mut delivered = self.delivered.lock();
                 if delivered.len() >= 500 && !delivered.contains_key(sid) {
@@ -489,6 +637,40 @@ impl AgentClient {
             .zip(downloads.into_iter().chain(std::iter::repeat(None)))
         {
             result.attach(field(item, "filename").into(), data)
+        }
+    }
+}
+
+struct Feed {
+    stream: Response,
+    decoder: Sse,
+    chunk: bytes::Bytes,
+    at: usize,
+    opened: Instant,
+}
+impl Feed {
+    fn new(stream: Response) -> Self {
+        Self {
+            stream,
+            decoder: Sse::default(),
+            chunk: Default::default(),
+            at: 0,
+            opened: Instant::now(),
+        }
+    }
+    /// None cuando la conexión se acaba, con o sin error de red.
+    async fn next(&mut self) -> Result<Option<Value>, AgentError> {
+        loop {
+            while let Some(byte) = self.chunk.get(self.at) {
+                self.at += 1;
+                if let Some(event) = self.decoder.push(*byte)? {
+                    return Ok(Some(event));
+                }
+            }
+            match self.stream.chunk().await {
+                Ok(Some(chunk)) => (self.chunk, self.at) = (chunk, 0),
+                _ => return Ok(None),
+            }
         }
     }
 }

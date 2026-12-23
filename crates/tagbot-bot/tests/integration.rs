@@ -118,6 +118,7 @@ async fn respond(State(p): State<Arc<Provider>>, uri: Uri, bytes: Bytes) -> Resp
             json!({"choices":[{"message":{"content":reading.to_string()}}]})
         }
         "/v1/agents" => json!({"id":"agent_1"}),
+        "/v1/skills" => json!({"id":"skill_1"}),
         "/v1/environments" => json!({"id":"env_1"}),
         "/v1/sessions" if p.reject_session.is_cancelled() => {
             p.started.notify_one();

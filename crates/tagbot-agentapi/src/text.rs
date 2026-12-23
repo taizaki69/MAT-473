@@ -16,6 +16,8 @@ pub const PACKAGES: [&str; 6] = [
     "pillow",
     "openpyxl",
 ];
+/// Habilidades de Anthropic para documentos; el agente solo lee la que necesita.
+const DOCUMENT_SKILLS: [&str; 4] = ["docx", "pdf", "pptx", "xlsx"];
 pub const SYSTEM_PROMPT: &str = include_str!("prompt.txt");
 
 pub fn system_prompt(settings: &AgentSettings) -> String {
@@ -55,12 +57,32 @@ pub fn agent_definition(settings: &AgentSettings) -> Value {
         "name": AGENT_NAME,
         "description": format!("Modo agente de {} en Discord (comando ,agent).",settings.bot_name),
         "model": {"id":settings.model,"effort":settings.effort},
-        "system": system_prompt(settings),
+        "system": format!("{}\n\n{}", system_prompt(settings), include_str!("claude.txt").trim()),
+        "skills": DOCUMENT_SKILLS
+            .map(|name| json!({"type":"anthropic","skill_id":name,"version":"latest"})),
         "tools": [{
             "type": "agent_toolset_20260401",
             "default_config": {"enabled":true,"permission_policy":{"type":"auto"}}
         }]
     })
+}
+/// La habilidad de video compartida con Codex, con las rutas del entorno de Claude.
+pub fn video_skill() -> [(&'static str, String); 2] {
+    [
+        (
+            "video-production/SKILL.md",
+            include_str!("../skills/video-production/SKILL.md")
+                .replace("/workspace/outputs/", "/mnt/session/outputs/")
+                .replace(
+                    "/workspace/skills/video-production/",
+                    "/ruta/de/esta/habilidad/",
+                ),
+        ),
+        (
+            "video-production/scripts/review.py",
+            include_str!("../skills/video-production/scripts/review.py").to_owned(),
+        ),
+    ]
 }
 pub fn environment_config(settings: &AgentSettings) -> Value {
     let networking = if settings.network == "limited" {

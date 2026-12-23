@@ -178,7 +178,10 @@ impl Fake {
                 assert_eq!(h["authorization"], "Bearer claude-test");
                 assert_eq!(h["anthropic-version"], "2026-10-21");
                 assert_eq!(h["x-stainless-read-timeout"], "120");
-                if call.route == "POST /v1/files" || call.route.ends_with("/content") {
+                if call.route == "POST /v1/files"
+                    || call.route.starts_with("POST /v1/skills")
+                    || call.route.ends_with("/content")
+                {
                     assert!(!h.contains_key("anthropic-beta"));
                 } else {
                     assert_eq!(h["anthropic-beta"], "managed-agents-2026-04-01");
@@ -190,11 +193,10 @@ impl Fake {
 
 #[tokio::test]
 async fn python_default_fingerprints_reuse_bot_state_without_network() {
-    // fingerprint de cada definición con AgentSettings() de Python 1.50.2.
+    // fingerprint de cada definición con AgentSettings() de Python 1.50.2. La del agente
+    // dejó de coincidir a propósito al pasar a Opus 5.6 con habilidades.
     let f = Fake::new().await;
     for (key, value) in [
-        ("agent_id", "agent_existing"),
-        ("agent_hash", "d72721df766e3961"),
         ("agent_environment_id", "env_existing"),
         ("agent_environment_hash", "cf1e6b88bdfd82d4"),
         ("openai_template_id", "template_existing"),
@@ -203,8 +205,8 @@ async fn python_default_fingerprints_reuse_bot_state_without_network() {
         f.store.set_state(key, value).unwrap();
     }
     assert_eq!(
-        f.claude().ensure().await.unwrap(),
-        ("agent_existing".into(), "env_existing".into())
+        f.claude().ensure_environment().await.unwrap(),
+        "env_existing"
     );
     assert_eq!(f.openai().ensure().await.unwrap().1, "template_existing");
     assert!(f.routes().is_empty());
