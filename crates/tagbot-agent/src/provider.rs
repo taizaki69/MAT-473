@@ -54,6 +54,10 @@ impl Provider {
             }
         }
     }
+    /// Claude ve la imagen del mensaje, pero solo puede editarla o usarla si también es un archivo.
+    pub fn saves_images(&self) -> bool {
+        matches!(self, Self::Claude(_))
+    }
     pub async fn upload(&self, sid: &str, name: &str, data: &[u8]) -> Result<Option<String>> {
         Ok(match self {
             Self::Claude(c) => Some(c.upload(sid, name, data).await?),

@@ -130,9 +130,13 @@ async fn read(ctx: &Context, a: &Value) -> Result<Option<Download>> {
     Ok((response.data.len() <= MAX_UPLOAD).then_some(response))
 }
 
+fn attached(path: String) -> String {
+    format!("[Attached file: {path}]")
+}
+
 enum Part {
     Note(String),
-    Image(Value),
+    Image(Value, Option<String>),
 }
 async fn prepare(
     client: &Provider,
@@ -155,20 +159,32 @@ async fn prepare(
             kind.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
         );
-        if image && client.fits_inline(&kind, file.data.len()) {
-            let encoded = tokio::task::spawn_blocking(move || STANDARD.encode(file.data)).await?;
-            let mut image = json!({"type":"image","source":{"type":"base64","media_type":kind}});
-            image["source"]["data"] = Value::String(encoded);
-            return Ok(Part::Image(image));
-        }
         // Discord llama image.png a todo lo que se pega; con el mismo nombre se pisarían.
         let name = if image {
             clean_filename(&format!("{unique}_{filename}"))
         } else {
             clean_filename(filename)
         };
+        if image && client.fits_inline(&kind, file.data.len()) {
+            let saved = if client.saves_images() {
+                // La imagen ya va en el mensaje: sin la copia el agente todavía puede verla.
+                client
+                    .upload(sid, &name, &file.data)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("No se pudo guardar una imagen para ,agent: {e}");
+                        None
+                    })
+            } else {
+                None
+            };
+            let encoded = tokio::task::spawn_blocking(move || STANDARD.encode(file.data)).await?;
+            let mut image = json!({"type":"image","source":{"type":"base64","media_type":kind}});
+            image["source"]["data"] = Value::String(encoded);
+            return Ok(Part::Image(image, saved.map(attached)));
+        }
         if let Some(path) = client.upload(sid, &name, &file.data).await? {
-            return Ok(Part::Note(format!("[Attached file: {path}]")));
+            return Ok(Part::Note(attached(path)));
         }
     }
     Ok(Part::Note(format!("[{filename}: too large to upload]")))
@@ -215,7 +231,13 @@ pub async fn build(
                 text.push('\n');
                 text.push_str(&note)
             }
-            Part::Image(image) => content.push(image),
+            Part::Image(image, saved) => {
+                content.push(image);
+                if let Some(note) = saved {
+                    text.push('\n');
+                    text.push_str(&note)
+                }
+            }
         }
     }
     content[0] = json!({"type":"text","text":text});

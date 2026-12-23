@@ -284,11 +284,21 @@ async fn test_attachments_go_inline_as_images_or_are_uploaded() {
         content[1],
         json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"UA=="}})
     );
-    assert!(content[0]["text"].as_str().unwrap().ends_with("[Attached file: /mnt/session/uploads/discord/ventas_2026.csv]\n[enorme: too large to upload]"));
-    assert_eq!(
-        h.fake.requests("/resources")[0]["mount_path"],
-        "/discord/ventas_2026.csv"
-    );
+    // La imagen también queda como archivo: verla no basta para editarla.
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(text.ends_with("_1_foto.png]\n[Attached file: /mnt/session/uploads/discord/ventas_2026.csv]\n[enorme: too large to upload]"), "{text}");
+    let mounted = h.fake.requests("/resources");
+    let mut paths: Vec<_> = mounted
+        .iter()
+        .map(|r| r["mount_path"].as_str().unwrap())
+        .collect();
+    paths.sort_by_key(|p| p.contains("foto"));
+    assert_eq!(paths[0], "/discord/ventas_2026.csv");
+    assert!(paths[1].ends_with("_1_foto.png"));
+    assert!(text.contains(&format!(
+        "[Attached file: /mnt/session/uploads{}]",
+        paths[1]
+    )));
 }
 
 #[tokio::test]

@@ -79,6 +79,7 @@ async fn respond(
     let path = uri.path();
     let data = match path {
         "/v1/agents" => json!({"id":"agent_1"}),
+        "/v1/skills" => json!({"id":"skill_1"}),
         "/v1/environments" => json!({"id":"env_1"}),
         "/v1/agents/environments/templates" => json!({"id":"envtmpl_1"}),
         "/v1/agents/environments/env_1" => json!({"status":"connected"}),
